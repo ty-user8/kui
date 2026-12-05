@@ -1,12 +1,11 @@
-"""8502 页面：多轮问答（`CHG-013` S4／展示层整理）。
+"""多轮法规问答页面（端口 8502）。
 
-用户端只出现四类东西：问题、答案、可读的法规依据、以及「正在检索／正在作答」的进度提示。
-会话 id、配额数字、超时与轮数、flags、工具链、改写过程、错误码都留在数据层与日志里，不上页面。
+页面仅展示用户提问、答案、可读法规依据以及检索/作答状态提示；
+内部会话 id、配额计数、改写规则、工具调用轨迹与错误码均保留在数据库和日志中，不直接输出到界面。
 
-- 问答只在本进程内走 `orchestrator.run`，**不新增 HTTP 接口**（D4）；
-- 会话与轮次存 SQLite 的 `agent_sessions`／`agent_turns`（`memory` 首次连库时自动应用 0004）；
-- 生成层的 `[chunk_id]` 标注保留（`citation.validate` 靠它判定越界），只在渲染时替换成
-  《法规名》第X条；未知 id 与半截标记一律隐藏。
+- 问答在进程内直接调用 `orchestrator.run`，不新增额外 HTTP 接口；
+- 会话与轮次持久化到 SQLite 的 `agent_sessions` 与 `agent_turns`；
+- 答案中的 `[chunk_id]` 保留用于引用越界校验，渲染时替换为可读的法规名与条号。
 """
 
 from __future__ import annotations
@@ -131,11 +130,16 @@ def _load_refs(conf, chunk_ids) -> dict:
         return {}
 
 
+def _display_question(turn: dict) -> str:
+    """历史回放只展示用户原始提问，不把内部检索改写句暴露到页面上。"""
+    return (turn.get("query_raw") or "").strip()
+
+
 def _render_history(conf, session_id: str) -> None:
     turns = memory.load_turns(conf, session_id, limit=20)
     refs = _load_refs(conf, [chunk_id for turn in turns for chunk_id in _citations_of(turn)])
     for turn in turns:
-        question = turn.get("query_rewritten") or turn.get("query_raw") or ""
+        question = _display_question(turn)
         st.chat_message("user").write(question)
         with st.chat_message("assistant"):
             if turn.get("answer"):

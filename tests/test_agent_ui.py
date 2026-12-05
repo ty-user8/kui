@@ -1,4 +1,4 @@
-"""S4／展示层单测（`CHG-013` §10）：可读引用渲染、错误话术、客户端建法、8502 入口冒烟。
+"""Agent 页面展示层单测：可读引用渲染、错误话术、客户端初始化、8502 入口冒烟。
 
 冒烟只验证「页面能起、会话能建、不抛异常」，不发模型请求（无 key 时也不应崩）；
 用户端不得出现会话 id、配额数字、工具链与错误码。
@@ -76,6 +76,62 @@ class TestCitationsOf(unittest.TestCase):
         self.assertEqual(ui._citations_of({"citations_json": '["c1", "c2"]'}), ["c1", "c2"])
         self.assertEqual(ui._citations_of({"citations_json": "{not json"}), [])
         self.assertEqual(ui._citations_of({}), [])
+
+
+class TestDisplayQuestion(unittest.TestCase):
+    def test_history_shows_raw_query_not_rewritten(self):
+        turn = {
+            "query_raw": "那实用新型呢",
+            "query_rewritten": "发明专利权的期限是几年；那实用新型呢",
+            "rewrite_rule": "ellipsis_append",
+        }
+        self.assertEqual(ui._display_question(turn), "那实用新型呢")
+
+    def test_render_history_never_exposes_rewritten_query(self):
+        turns = [
+            {
+                "turn_no": 1,
+                "query_raw": "发明专利权的期限是几年",
+                "query_rewritten": "发明专利权的期限是几年",
+                "rewrite_rule": "none",
+                "answer": "二十年。[c1]",
+                "citations_json": '["c1"]',
+            },
+            {
+                "turn_no": 2,
+                "query_raw": "那实用新型呢",
+                "query_rewritten": "发明专利权的期限是几年；那实用新型呢",
+                "rewrite_rule": "ellipsis_append",
+                "answer": "十年。[c1]",
+                "citations_json": '["c1"]',
+            },
+        ]
+        rendered_user_messages: list[str] = []
+
+        class _FakeChat:
+            def __init__(self, role):
+                self.role = role
+
+            def write(self, text):
+                if self.role == "user":
+                    rendered_user_messages.append(text)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        with (
+            unittest.mock.patch.object(ui.memory, "load_turns", return_value=turns),
+            unittest.mock.patch.object(ui, "_load_refs", return_value=REFS),
+            unittest.mock.patch.object(ui.st, "chat_message", side_effect=_FakeChat),
+            unittest.mock.patch.object(ui.st, "markdown"),
+        ):
+            ui._render_history(object(), "s1")
+
+        self.assertEqual(rendered_user_messages, ["发明专利权的期限是几年", "那实用新型呢"])
+        self.assertFalse(any("；" in msg for msg in rendered_user_messages))
 
 
 class TestLoadRefs(unittest.TestCase):

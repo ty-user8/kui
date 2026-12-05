@@ -1,8 +1,8 @@
 """评测编排：读用例 → 映射 gold → 单路检索 → 算指标。
 
-本模块只负责算数与返回结构，不写文件、不生成 `run_id`（那是 T-008 的 eval 入口）。
+本模块只负责计算指标与返回结构，不写文件、不生成 `run_id`（由 `src.cli.eval` 负责落盘）。
 `unmapped` 与 `unconfirmed` 分开计数：前者是锚点映射失败，后者是标注尚未人工确认，
-两者都不得计入指标（REQ-030、REQ-033）。
+两者均不计入指标。
 """
 
 from __future__ import annotations

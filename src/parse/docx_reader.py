@@ -1,6 +1,6 @@
 """DOCX → 基准文本与段落序列。
 
-基准层定义见 `specs/01-requirements.md` 5.3.1：按正文段落顺序拼接，段间插入单个
+按正文段落顺序拼接基准文本，段间插入单个
 换行符；不做 strip、不做全半角与繁简转换；表格、图片、页眉页脚不计入基准。
 偏移以 Unicode 码点为单位，区间左闭右开，段落起点在 0 偏移处开始累计。
 """
@@ -20,7 +20,7 @@ SEPARATOR = "\n"
 
 
 class EntryError(ValueError):
-    """输入条目不可用。`code` 对应 specs/07-api 的错误码。"""
+    """输入条目校验或解析失败异常。"""
 
     def __init__(self, code: str, message: str) -> None:
         super().__init__("%s: %s" % (code, message))
@@ -189,7 +189,7 @@ def summarize(parsed: ParsedDocument) -> str:
 
 
 def main() -> int:
-    """自检：解析 v0.1 的两篇文档并核对字符守恒与摘要。"""
+    """自检：解析最小子集两篇文档并核对字符守恒与摘要。"""
     import sys
 
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))

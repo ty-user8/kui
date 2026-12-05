@@ -1,4 +1,4 @@
-"""Agent 编排层单测（`CHG-013` S2）：两轮上限、工具数截断、超时降级、配额拒绝、引用校验、
+"""Agent 编排层单测：两轮上限、工具数截断、超时降级、配额拒绝、引用校验、
 以及「跑完不产物」的隔离证据。
 
 除最后一个集成用例外，全部用假客户端 + 假 dispatch，不依赖库/索引/网络。
@@ -394,7 +394,7 @@ class TestTwoRoundFlow(unittest.TestCase):
         self.assertEqual(ctx.exception.code, "INVALID_REQUEST")
 
     def test_agent_calls_do_not_touch_ask_quota(self):
-        """REQ-066：agent 用自己的 `Quota`，不读也不改 `/ask` 的 `llm.max_calls` 计数器。"""
+        """Agent 使用独立的 Quota，不读写 `/ask` 的 `llm.max_calls` 计数器。"""
         from src.generate import ask as ask_mod
 
         before = ask_mod._CALLS.get("n", 0)
@@ -439,7 +439,7 @@ class TestSettingsAndQuota(unittest.TestCase):
 
 
 class TestSchemaGuardStillHolds(unittest.TestCase):
-    """S2 不改 schema，但回归时顺手确认 S1 的守门仍然有效。"""
+    """验证工具 schema 中不包含条件关键字和 $ref/$defs。"""
 
     def test_no_conditional_keywords(self):
         def find(node, hits, path="root"):
@@ -458,7 +458,7 @@ class TestSchemaGuardStillHolds(unittest.TestCase):
 
 
 class TestIntegrationIsolation(unittest.TestCase):
-    """真 dispatch + 假客户端：跑一遍后不新增 runs 目录、不写 trace（D1 证据）。"""
+    """真实工具分发 + Mock 客户端：验证问答执行后不新增 runs 目录、不写 trace。"""
 
     def test_no_runs_and_trace_untouched(self):
         conf = load_conf_or_skip(self)

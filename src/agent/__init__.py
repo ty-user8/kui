@@ -1,8 +1,7 @@
-"""Agent 工具层（v2）：工具白名单、模型可见 schema、确定性执行。
+"""问答 Agent 模块：工具白名单、Schema 校验、两轮编排与独立配额。
 
-入口见 `schema.TOOL_SCHEMAS`（模型看到的工具定义）、`tools.dispatch`（代码侧执行）与
-`orchestrator.run`（两轮状态机，配额见 `quota`）。
-本包不参与评测与 CI（`CHG-013` §8.4）：`src/eval`、`src/cli/eval`、`scripts/ci_check` 均不 import 它。
+入口见 `schema.TOOL_SCHEMAS`、`tools.dispatch` 与 `orchestrator.run`。
+本包与离线检索评测路径隔离：`src/eval`、`src/cli/eval`、`scripts/ci_check` 均不依赖它。
 """
 
 from __future__ import annotations

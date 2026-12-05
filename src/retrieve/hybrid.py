@@ -1,7 +1,7 @@
 """两路检索的 RRF 融合。
 
 `score(d) = Σ_i 1 / (k + rank_i(d))`，`rank_i` 从 1 开始、`k` 取 `retrieval.rrf_k`（默认 60）。
-两路分数不可比（余弦有界、BM25 无界且可负），所以只用**排名**，不归一化原始分数（REQ-020）。
+两路分数不可比（余弦有界、BM25 无界且可负），所以只用排名，不归一化原始分数。
 
 某一路没命中不影响另一路计分；两路都没命中时返回空列表，由调用方标记 `NO_MATCH`。
 """
@@ -37,7 +37,7 @@ def fuse(rankings: list[list[str]], rrf_k: int = DEFAULT_RRF_K, top_k: int = 5) 
 
 @dataclass
 class HybridRetriever:
-    """向量路 + BM25 路，按 RRF 融合；某一路缺失时退化为单路（REQ-024 的降级之一）。"""
+    """向量路 + BM25 路，按 RRF 融合；某一路缺失时退化为单路。"""
 
     dense: DenseRetriever
     bm25: bm25_index.BM25Bundle | None
@@ -60,7 +60,7 @@ class HybridRetriever:
                 self.last_routes["dense"] = self.dense.search(query, self.candidate_k)
                 rankings.append([chunk_id for chunk_id, _ in self.last_routes["dense"]])
             except Exception:
-                # 向量路调用异常：退回 BM25，不把异常抛给调用方（REQ-023）
+                # 向量路调用异常：退回 BM25，不把异常抛给调用方
                 self.last_flags.append("FALLBACK_BM25")
         elif self.bm25 is not None and self.bm25.ntotal > 0:
             self.last_flags.append("FALLBACK_BM25")

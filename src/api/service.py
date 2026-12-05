@@ -1,10 +1,10 @@
 """业务服务层：四个接口背后的真实逻辑，不含 HTTP 细节。
 
-放在 `src/api/` 但刻意不 import FastAPI——`07-api/README.md` §4 要求「接口层不实现业务逻辑」，
-这样业务逻辑可以脱离服务端单测，接口层只负责校验、调用与错误码映射。
+放在 `src/api/` 下且不依赖 FastAPI，便于脱离 Web 服务单独测试业务逻辑；
+接口层只负责参数校验、调用编排与错误码映射。
 
-检索链路按 `09-state.md` §2 的固定顺序编排：VALIDATE → RETRIEVE_DENSE → FUSE → RERANK → RESPOND，
-每步失败按 `11-errors.md` 处理（能降级就降级并标记 `flags`，不能降级就抛 `ApiError`）。
+检索链路按固定顺序编排：VALIDATE → RETRIEVE_DENSE → FUSE → RERANK → RESPOND，
+每步异常按错误与降级策略处理（可降级时记录 `flags`，不可降级时抛 `ApiError`）。
 """
 
 from __future__ import annotations
@@ -109,7 +109,7 @@ def parse_filters(payload: dict | None) -> filtering.MetadataFilter:
 
 
 def current_run_id(conf) -> str:
-    """与 `eval` 入口同一套规范串，保证同一配置下 `/search`、`/eval` 的 `run_id` 一致（REQ-031）。"""
+    """与 `eval` 入口复用同一配置指纹，保证 `/search` 与 `/eval` 的 `run_id` 一致。"""
     db_path = conf.require_db_path()
     conn = connect(db_path)
     try:
@@ -126,7 +126,7 @@ def current_run_id(conf) -> str:
 
 
 def load_chunk_index(conf) -> dict[str, dict]:
-    """一次性取回 chunk 及其文档元数据（v0.4 单用户、2704 行，代价可接受）。
+    """一次性取回 chunk 及其文档元数据（单机部署、全库数千行，内存占用可控）。
 
     过滤必须在候选层做（FAISS `IndexFlatIP` 不支持带条件检索），而判定过滤需要文档元数据，
     所以先把元数据装进内存，再交给 `FilteredRetriever`。
@@ -258,8 +258,8 @@ def load_chunk_texts(conf, chunk_ids: list[str]) -> dict[str, str]:
 def answer(conf, query: str, top_k: int | None = None, client=None) -> dict:
     """`/ask`：检索 → 拼 Prompt → 生成 → 引用校验。
 
-    检索这一步**不写 trace**（`write_trace=False`）：`/ask` 不参与指标与失败归因（REQ-051），
-    混进 `trace.jsonl` 会让按 `run_id` 做的检索分析多出无 gold 的条目。
+    检索这一步不写 trace（`write_trace=False`）：`/ask` 不参与离线检索指标与失败归因，
+    避免把自由问答请求混入按 `run_id` 分析的 `trace.jsonl`。
     """
     k = validate_top_k(top_k, conf.retrieval.top_k)
     retrieval = search(conf, query, k, write_trace=False)
@@ -303,7 +303,7 @@ def eval_metrics(conf, split: str = "all") -> dict:
 
 
 def ingest(conf, source: str = "v01_subset", doc_ids: list[str] | None = None) -> dict:
-    """调用与命令行同一份 `run_ingest`（默认增量），重复调用不产生重复行（REQ-048）。"""
+    """调用与命令行同一份 `run_ingest`（默认增量），重复调用不产生重复行。"""
     if source not in SOURCES:
         raise ApiError("INVALID_REQUEST", "source 取值非法", {"field": "source", "value": source, "allowed": list(SOURCES)})
     try:

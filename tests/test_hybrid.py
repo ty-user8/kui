@@ -35,7 +35,7 @@ class TestRRF(unittest.TestCase):
         self.assertEqual([item[0] for item in fused], ["a", "b"])
 
     def test_missing_route_is_ignored(self):
-        """某一路为空时退化为单路，不报错（REQ-024 降级）。"""
+        """某一路为空时退化为单路，不报错。"""
         fused = fuse([["a", "b"], []], rrf_k=60, top_k=5)
         self.assertEqual([item[0] for item in fused], ["a", "b"])
         self.assertAlmostEqual(fused[0][1], 1 / 61, places=12)

@@ -29,7 +29,7 @@ from src.retrieve.rerank import Reranker  # noqa: E402
 from src.store.db import connect  # noqa: E402
 from src.ui import view  # noqa: E402
 
-RERANK_NOTE = "rerank 在 CPU 上单条约 5 秒（v0.3 延迟基线），默认关闭"
+RERANK_NOTE = "rerank 在 CPU 上单条约 5 秒，默认关闭"
 
 
 @st.cache_resource(show_spinner=False)

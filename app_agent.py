@@ -1,4 +1,4 @@
-"""8502 独立页面入口（`CHG-013` S4）：多轮问答。
+"""法规问答 Agent 页面入口（端口 8502）。
 
 启动（项目根目录下，先设环境变量）：
     set RAG_DB_PATH=data\\rag.db
@@ -6,7 +6,7 @@
     set RAG_LLM_API_KEY=<key>
     .venv\\Scripts\\python.exe -m streamlit run app_agent.py --server.port 8502
 
-与 `app.py`／8501 的检索单页互不影响；不新增 HTTP 接口，问答只在页面进程内调用编排层。
+与 `app.py`（8501 检索回放页）相互独立，问答在进程内直接调用编排层。
 """
 
 from __future__ import annotations

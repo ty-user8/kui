@@ -1,26 +1,22 @@
-"""Agent 编排（`CHG-013` §6）：确定性两轮状态机，不做 ReAct 自主规划。
+"""问答 Agent 编排：确定性两轮状态机（不做开放式多轮 ReAct）。
 
-流程（写死，不看模型心情）：
+执行流程：
 
 ```
-query → [规则式改写，S3] → 第 1 轮 LLM(tools, tool_choice=auto)
-      → 有 tool_calls：代码执行（白名单 + pydantic 校验 + 上限截断）→ 回填
-      → [自动取证] 对本次 search_laws 的命中取正文，并入第 2 轮上下文
+query → 规则式改写 → 第 1 轮 LLM(tools, tool_choice=auto)
+      → 有 tool_calls：白名单与参数校验后串行执行 → 回填结果
+      → 自动取证：对本次 search_laws 命中取正文，并入第 2 轮上下文
       → 第 2 轮 LLM(不挂 tools) → 最终答案 → 引用校验
 ```
 
-硬约束：
+核心约束：
 
-- **两轮封顶**：第 2 轮强制 `tool_choice="none"`；模型若仍吐工具调用，按 `TURN_LIMIT_HIT` 记，
-  不做第三轮、也不解析其 content 里的"工具名"。
-- **工具数封顶**：每轮最多 `max_tool_calls_per_turn` 个，多出的丢弃并标 `TOOL_CALLS_TRUNCATED`。
-- **参数非法不回灌重试**：pydantic 校验失败直接把结构化错误当成工具结果回填，标 `TOOL_ARGS_INVALID`。
-- **取证由代码完成**：`search_laws` 只回元数据，正文由本模块在第 1 轮工具回填后自动调用
-  `get_anchor_text` 取回（每轮封顶 5 个片段，受 `max_tool_chars` 截断），不额外增加模型调用。
-- **不产出评测/追踪产物**：所有检索经 `tools.search_laws`（内部 `write_trace=False`），
-  本模块不写 `traces`／`runs`／`metrics.json`（`CHG-013` §8.1 D1）。
-
-S2 只做编排与配额；记忆改写、`config.agent.*` 接线、8502 页面分别在 S3／S4。
+- **两轮上限**：第 2 轮不提供工具定义；若仍输出工具调用，记 `TURN_LIMIT_HIT` 且不进入第 3 轮。
+- **工具数上限**：每轮最多执行 `max_tool_calls_per_turn` 个工具，超出丢弃并记 `TOOL_CALLS_TRUNCATED`。
+- **非法参数不重试**：参数校验失败直接将结构化错误作为工具结果回填，记 `TOOL_ARGS_INVALID`。
+- **确定性取证**：`search_laws` 返回元数据，正文由编排层自动调用 `get_anchor_text` 取回
+  （最多 5 条，单条受 `max_tool_chars` 截断），不增加额外模型调用。
+- **评测隔离**：检索走 `tools.search_laws`（`write_trace=False`），不写 `traces`、`runs` 与 `metrics.json`。
 """
 
 from __future__ import annotations
@@ -66,12 +62,12 @@ FLAG_TOOL_CALL_IN_CONTENT = "TOOL_CALL_IN_CONTENT"
 AUTO_ANCHOR_LIMIT = 5
 AUTO_ANCHOR_HEADER = "以下是本次检索命中片段的正文（系统自动取证，每个片段已截断至 {max_chars} 字）："
 
-# 模型把工具调用写进正文时常见的标记（2026-11-22 真实调用遇到 DeepSeek 的 DSML 形态）
+# 常见于模型将工具调用误输出到正文中的标记（例如 DeepSeek DSML 格式）
 _TOOL_MARKUP_MARKERS = ("<｜｜DSML｜｜", "<|DSML|>", "<invoke", "<parameter")
 
 
 class AgentError(RuntimeError):
-    """编排层的结构性错误（入参非法、配额拒绝）；`code` 与 `11-errors.md` 同族命名。"""
+    """编排层的结构化错误（入参非法、配额拒绝等）。"""
 
     def __init__(self, code: str, message: str, detail: dict | None = None) -> None:
         super().__init__(message)
@@ -81,10 +77,9 @@ class AgentError(RuntimeError):
 
 
 def tool_payload() -> list[dict]:
-    """转成 chat.completions 认的形态：`{"type": "function", "function": {...}}`。
+    """转换为 chat.completions API 要求的格式：`{"type": "function", "function": {...}}`。
 
-    `TOOL_SCHEMAS` 是扁平结构（name/description/parameters），直接塞给接口会被拒：
-    `422 ... tools[0]: missing field type`（2026-11-22 真实调用实测）。
+    `TOOL_SCHEMAS` 为扁平结构（name/description/parameters），直接传入会触发 422 校验错误。
     """
     return [{"type": "function", "function": item} for item in schema.TOOL_SCHEMAS]
 
@@ -92,10 +87,10 @@ def tool_payload() -> list[dict]:
 def _call_model(
     client, model: str, messages: list[dict], tool_choice: str | None, timeout: float
 ) -> object:
-    """一次模型调用；`tool_choice=None` 表示**不挂工具**（末轮只出答案）。
+    """发起一次模型调用；`tool_choice=None` 表示不传递工具定义（末轮仅生成最终答案）。
 
-    实测（2026-11-22，deepseek-flash）：末轮只把 `tool_choice` 设成 `none`、工具清单还在时，
-    模型仍会把工具调用写进正文（DSML 形态）；连 `tools` 一起摘掉才回到正常作答。
+    末轮若保留 `tools` 列表且仅设 `tool_choice="none"`，部分模型仍会在正文中输出工具调用标记，
+    因此末轮直接移除 `tools` 字段。
     """
     kwargs = {"model": model, "messages": messages, "timeout": timeout}
     if tool_choice is not None:
@@ -186,7 +181,7 @@ def _assistant_message(content: str, tool_calls: list) -> dict:
 
 
 def _digest(result: dict) -> dict:
-    """工具结果只留摘要进 trace/会话表，不复制正文（`CHG-013` §8.2）。"""
+    """工具结果只留摘要进 trace/会话表，不复制正文。"""
     if "hits" in result:
         first = result["hits"][0]["chunk_id"] if result["hits"] else None
         return {"count": result.get("count", len(result["hits"])), "first_chunk_id": first}

@@ -1,13 +1,13 @@
 """`/ask` 生成层：检索结果拼 Prompt → 调 LLM → 引用校验。
 
-四条硬约束（`08-prompts/README.md`、REQ-049~052）：
+核心约束：
 
 1. 单次调用超时 **30 秒**（取 `llm.timeout_seconds`），超时返回检索结果、答案留空、标 `ASK_TIMEOUT`；
 2. 答案里的引用必须落在本次 top-k 内，否则标 `CITATION_INVALID`，**答案不丢弃**；
 3. `/ask` 不进任何指标、不进 CI 回归（CI workflow 里没有这一步，`metrics.json` 也不含它）；
 4. `RAG_LLM_API_KEY` 缺失直接抛 `CONFIG_MISSING_KEY`，不静默降级、不伪造答案。
 
-模型名与接口地址属非密钥（`CHG-012`）：默认取 `config.yaml` 的 `llm.model_name`／`llm.base_url`，
+模型名与接口地址默认取 `config.yaml` 的 `llm.model_name`／`llm.base_url`，
 `RAG_LLM_MODEL`／`RAG_LLM_BASE_URL` 有值时覆盖它们（便于临时换模型／换接口）。
 
 超时用线程 + `future.result(timeout)` 实现：Python 无法强杀线程，超时后请求线程可能仍在跑完，
@@ -36,7 +36,7 @@ _CALLS = {"n": 0}
 
 
 class AskError(RuntimeError):
-    """生成层的结构化错误；`code` 与 `11-errors.md` 的码表一致。"""
+    """生成层的结构化错误。"""
 
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)

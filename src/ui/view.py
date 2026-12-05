@@ -1,6 +1,6 @@
 """Streamlit 页面的纯函数部分：把检索结果整理成表格行。
 
-刻意不 import streamlit——渲染归 `app.py`，这里的拼接逻辑可以脱网单测，
+不依赖 streamlit，渲染归 `app.py`，这里的拼接逻辑可独立单测，
 也避免测试为了断言一个表头去启动 Streamlit 运行时。
 """
 

@@ -1,7 +1,7 @@
 """FAISS 向量索引：建库、保存、加载、检索。
 
 `IndexIDMap2(IndexFlatIP(dim))` 做精确内积检索；向量入库前已 L2 归一化，
-因此内积等价余弦（REQ-017a）。FAISS 内部用递增整数 id，`ids.json` 保存
+因此内积等价余弦。FAISS 内部用递增整数 id，`ids.json` 保存
 整数 id → `chunk_id` 的映射，避免把字符串塞进 FAISS。
 """
 
@@ -74,7 +74,7 @@ def load(index_dir: pathlib.Path) -> IndexBundle:
 
 
 def size_bytes(index_dir: pathlib.Path) -> dict:
-    """索引体积实测值：分文件与合计，供 CHG-006 第 30 行与 B6 表回填。"""
+    """统计索引文件体积（分文件与合计）。"""
     detail = {}
     for name in (INDEX_FILE, IDS_FILE):
         path = index_dir / name

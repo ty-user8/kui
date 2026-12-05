@@ -1,15 +1,12 @@
-"""Agent 工具层（v2，`CHG-013`）：模型可见的 JSON Schema 与参数模型。
+"""问答 Agent 工具层：模型可见 JSON Schema 与入参校验模型。
 
-三条硬规则（`CHG-013` §5「通用规则」）：
+设计约束：
 
-1. **模型可见 schema 不使用 `oneOf` / `anyOf` / `allOf` / `if-then`**——只用 `type` / `enum` /
-   `items` / `minItems` / `maxItems` / `minLength` / `maxLength` / `minimum` / `maximum` /
-   `required` / `additionalProperties:false`。DeepSeek 的 strict function call 对条件构造支持
-   有限，会 400 或误读；pydantic 自动生成的 `Optional` schema 会带 `anyOf`，所以这里的 schema
-   是手写的，不用 `model_json_schema()` 直接吐。
-2. **字段间组合约束写在工具 description 的自然语言里，并由本模块的 pydantic 校验器兜底**；
-   违反组合规则的调用一律 `TOOL_ARGS_INVALID`，不回灌给模型重试。
-3. **只暴露必要入口**：`get_anchor_text` 只收 `chunk_id`（D3），`doc_id + article_no` 属内部入参。
+1. **模型可见 schema 不使用 `oneOf` / `anyOf` / `allOf` / `if-then`**——仅使用基础 JSON Schema
+   关键字以兼容 OpenAI/DeepSeek function calling；因此 schema 手写维护，避免 pydantic 自动生成 `anyOf`。
+2. **字段间组合约束写在工具 description 中，并由本模块 pydantic 校验器兜底**；
+   非法参数统一返回 `TOOL_ARGS_INVALID`。
+3. **只暴露必要入口**：`get_anchor_text` 对模型仅暴露 `chunk_id` 与 `max_chars`。
 """
 
 from __future__ import annotations
@@ -21,14 +18,14 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 TOOL_NAMES = ("search_laws", "filter_metadata", "get_anchor_text", "get_stats")
 
-# 单个工具结果回填的字符上限；S3 接 `config.agent.max_tool_chars` 时下调，这里是不许越过的硬顶
+# 单个工具结果回填的字符上限（配置可下调，不可超过此硬上限）
 MAX_TOOL_CHARS = 2000
 DATE_PATTERN = r"^\d{4}-\d{2}-\d{2}$"
 _DATE_RE = re.compile(DATE_PATTERN)
 
 
 class ToolArgError(ValueError):
-    """工具入参不合法；`code` 固定 `TOOL_ARGS_INVALID`，与 `11-errors.md` 的码表同族。"""
+    """工具入参不合法；错误码固定为 `TOOL_ARGS_INVALID`。"""
 
     code = "TOOL_ARGS_INVALID"
 

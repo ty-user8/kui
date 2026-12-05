@@ -40,7 +40,7 @@ def sha256_file(path: pathlib.Path) -> str:
 
 
 class Embedder:
-    """一次加载、批量编码；编码结果按 L2 归一化，满足 REQ-011。"""
+    """一次加载、批量编码；编码结果按 L2 归一化。"""
 
     def __init__(self, conf, model_dir: pathlib.Path | None = None) -> None:
         self.model_name = conf.model.embedding_name

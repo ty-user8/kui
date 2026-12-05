@@ -1,13 +1,13 @@
-"""会话记忆（`CHG-013` §8.2，D2）：会话与轮次落 SQLite，指代/省略/日期用规则式改写。
+"""会话记忆：会话与轮次落 SQLite，指代/省略/相对年份用规则式改写。
 
-三条口径：
+设计约束：
 
-1. **规则式，0 次 API**：`rewrite_query` 是纯函数（代词表 + 上一轮问题 + 相对年份替换），
-   不调模型、不读网络；规则名写进 `agent_turns.rewrite_rule`，便于解释"改写用了哪条规则"。
-2. **读时判定过期**（D2）：`open_session` 比对 `last_active_at` 与 `session_ttl_hours`，
-   过期就当新会话返回新 id；**没有后台清理任务**，旧行留在表里不影响功能。
-3. **与评测隔离**：两张 `agent_*` 表不被 `/search`、`/eval`、`ci_check` 读取；
-   本模块不写 `traces`／`runs`／`metrics.json`。
+1. **规则式改写，0 次模型调用**：`rewrite_query` 是纯函数（代词表 + 上一轮问句 + 相对年份替换），
+   不调模型、不发网络请求；规则名记入 `agent_turns.rewrite_rule` 便于排查。
+2. **读时判定过期**：`open_session` 比对 `last_active_at` 与 `session_ttl_hours`，
+   过期即视为新会话并分配新 id，不做后台清理任务。
+3. **与检索评测隔离**：`agent_sessions` 与 `agent_turns` 不被 `/search`、`/eval`、`ci_check` 读取，
+   本模块不写 `traces`、`runs` 与 `metrics.json`。
 """
 
 from __future__ import annotations
@@ -116,7 +116,7 @@ def _row_to_session(row: sqlite3.Row, expired: bool = False) -> dict:
 
 
 def open_session(conf, session_id: str | None = None, now: datetime | None = None) -> dict:
-    """开或续一个会话；过期会话（超过 `session_ttl_hours`）按新会话处理（D2 读时判定）。"""
+    """开启或续用会话；超过 `session_ttl_hours` 视为过期并分配新会话（读时判定）。"""
     stamp = _now(now).strftime(_STORED_TIME)
     ttl_hours = float(getattr(conf.agent, "session_ttl_hours", 24.0))
     conn = _connect(conf)

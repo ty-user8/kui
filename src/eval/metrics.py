@@ -1,6 +1,6 @@
 """检索指标：Recall@k、MRR、nDCG@k、HitRate@k。
 
-口径（v0.1，单条 query 只有一个 gold 条款）：
+口径（单条 query 对应一个 gold 条款）：
 - gold 对应的 chunk 可能因 overlap 有 1~2 个，命中集视为**同一个相关目标**；
 - 一条 query 只计一次：top-k 中只要出现任一 gold chunk 即算命中，排名取其中最靠前的位置；
 - 因此 Recall@k 与 HitRate@k 数值相同，保留两个名字是因为报告里两者含义不同

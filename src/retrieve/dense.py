@@ -1,7 +1,7 @@
 """单路向量检索：query 编码 → FAISS 检索 → 返回 (chunk_id, score)。
 
-score 是归一化内积（等价余弦），原值输出、不做 0~1 映射（REQ-017a）。
-索引为空或库中无 chunk 时返回空列表，由调用方标记 `NO_MATCH`，不抛异常（REQ-017）。
+score 是归一化内积（等价余弦），原值输出、不做 0~1 映射。
+索引为空或库中无 chunk 时返回空列表，由调用方标记 `NO_MATCH`，不抛异常。
 """
 
 from __future__ import annotations

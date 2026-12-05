@@ -159,7 +159,7 @@ def collapse(hits: list[tuple[str, float]], parent_by_chunk: dict[str, str | Non
 
 
 def main() -> int:
-    """自检：对 v0.1 两篇文档建父子结构，打印 parent/child 数与折叠效果。"""
+    """自检：对最小子集两篇文档建父子结构，打印 parent/child 数与折叠效果。"""
     import pathlib
     import sys
 

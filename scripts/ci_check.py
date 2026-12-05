@@ -1,12 +1,10 @@
-"""CI 回归判定（REQ-036）：复现一致 → `run_id` 未变 → 指标无退化。
+"""CI 回归判定：复现一致 → `run_id` 未变 → 指标无退化。
 
-判定顺序照需求逐条来，任何一条不满足即非零退出：
-1. 同一配置连跑两次，最后两个 `attempt-N/metrics.json` 必须逐字节一致——不一致说明
-   复现性破了（`run_id` 相同却出两套数，比退化更严重，先报这个）；
-2. 本次 `metrics.json` 的 `run_id` 必须等于基准 `run_id`；变了说明语料/用例/切分/模型
-   等进入规范串的字段被改过，属有意变更，须走变更单重定基线（REQ-037），而不是在 CI 里放过；
-3. 计数型指标（Recall@k、HitRate@k）相对基准**任何下降**即 fail；连续型（MRR、nDCG@5）
-   允许 1e-6 浮点容差。指标变好不算 fail。
+判定顺序逐条执行，任一条不满足即非零退出：
+1. 同一配置连跑两次，最后两个 `attempt-N/metrics.json` 必须逐字节一致；
+2. 本次 `metrics.json` 的 `run_id` 必须等于基准 `run_id`；若配置、语料或用例有变更，须重定基线；
+3. 计数型指标（Recall@k、HitRate@k）相对基准任何下降即 fail；连续型（MRR、nDCG@5）
+   允许 1e-6 浮点容差；指标提升不算 fail。
 
 基准存 `evals/baseline.json`（随仓库走，CI 与本地同一份）。
 
@@ -115,7 +113,7 @@ def main() -> int:
     attempts = attempt_dirs(run_dir)
     if len(attempts) < 2:
         fail("FAIL ①：%s 下只有 %d 个 attempt，无法做复现比对" % (run_dir, len(attempts)))
-        fail("若 run_id 已变，说明配置/用例改动未按 REQ-037 走变更单重定基线")
+        fail("若 run_id 已变，说明配置或用例有改动，需要重新生成并更新 evals/baseline.json")
         return 1
 
     latest, previous = attempts[-1], attempts[-2]
@@ -128,7 +126,7 @@ def main() -> int:
 
     payload = json.loads(latest_bytes.decode("utf-8"))
     if payload.get("run_id") != run_id:
-        fail("FAIL ②：本次 run_id=%s 与基准 %s 不同，须走变更单重定基线" % (payload.get("run_id"), run_id))
+        fail("FAIL ②：本次 run_id=%s 与基准 %s 不同，请确认配置变更并更新基线" % (payload.get("run_id"), run_id))
         return 1
     print("PASS ②：run_id 未变（%s）" % run_id)
 

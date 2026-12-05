@@ -90,7 +90,7 @@ class TestAsk(unittest.TestCase):
         self.assertIn("RAG_LLM_API_KEY", ctx.exception.message)
 
     def test_missing_model_name_raises_config_error(self):
-        # 新口径（CHG-012）：配置字面值为空、且 RAG_LLM_MODEL 未设，才报缺模型名
+        # 配置字面值为空且 RAG_LLM_MODEL 未设时，报缺模型名
         os.environ.pop("RAG_LLM_MODEL", None)
         os.environ["RAG_LLM_API_KEY"] = "k"
         with self.assertRaises(ask_mod.AskError) as ctx:

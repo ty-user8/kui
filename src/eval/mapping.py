@@ -1,6 +1,6 @@
 """gold 锚点 → chunk 映射。
 
-规则（`01-requirements.md` 5.3.5，v0.1）：gold 起点落在 chunk 的 `[char_start, char_end)`
+规则：gold 起点落在 chunk 的 `[char_start, char_end)`
 内即视为命中该 chunk。**只按字符区间判断，不使用 `chunks.article_no`**——chunk 的
 `article_no` 取自区间起点所在段落，与 gold 条号在实测中几乎不重合，用它过滤会误杀正确 chunk。
 

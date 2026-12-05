@@ -1,12 +1,12 @@
-"""Agent 工具层（v2，`CHG-013`）：4 个工具的确定性实现。
+"""问答 Agent 工具层：4 个工具的确定性实现。
 
-约束（写在这里就不用每次回查变更单）：
+设计约束：
 
-- **只复用现有链路**：`search_laws` 走 `service.search(..., write_trace=False)`；`get_anchor_text`
-  用 `service.load_chunk_index` / `load_chunk_texts`；`filter_metadata` 与 `get_stats` 读
-  `manifest.json`、`index-meta.json` 与 `dao.count_*`。不另建索引、不自己拼 SQL、不写 `trace`。
-- **不产生评测产物**：不写 `data/runs/`、不写 `traces`、不写 `runs` 表（`CHG-013` §8.1 D1）。
-- **错误结构化**：参数不合法 → `TOOL_ARGS_INVALID`；目标不存在 → `TOOL_RESULT_EMPTY`；
+- **复用现有检索与存储层**：`search_laws` 调用 `service.search(..., write_trace=False)`；
+  `get_anchor_text` 使用 `service.load_chunk_index` / `load_chunk_texts`；
+  `filter_metadata` 与 `get_stats` 读取 `manifest.json`、`index-meta.json` 与 `dao.count_*`。
+- **与评测隔离**：不写 `data/runs/`、`traces` 与 `runs` 表。
+- **结构化错误**：参数不合法 → `TOOL_ARGS_INVALID`；目标不存在 → `TOOL_RESULT_EMPTY`；
   索引缺失 → `INDEX_EMPTY`；未知工具 → `TOOL_NOT_FOUND`。
 """
 

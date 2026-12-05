@@ -1,8 +1,8 @@
 """交叉编码器重排：只对融合后的 top-N 候选重排，超时降级回融合序。
 
-候选数 N 由覆盖率曲线确定（`evals/experiments-v0.3.md`），不取固定默认值。
-rerank 分数与融合分数**只做组内比较**，不混排、不归一（两者量纲不可比）。
-超时返回融合排序并标记 `FALLBACK_RERANK_TIMEOUT`（REQ-024）；模型缺失标记
+候选数 N 由覆盖率实验确定，不硬编码。
+rerank 分数与融合分数只做组内比较，不混排、不归一（两者量纲不可比）。
+超时返回融合排序并标记 `FALLBACK_RERANK_TIMEOUT`；模型缺失标记
 `FALLBACK_RERANK_UNAVAILABLE` 并保持融合序，不静默改变行为。
 """
 
@@ -105,7 +105,7 @@ class Reranker:
 class RerankedRetriever:
     """把重排接在融合检索之后：先取融合 top-N 候选，再按交叉编码器分数重排取 top-k。
 
-    查询先归一化（REQ-026），命中分数替换为 rerank 分，只做组内比较；
+    查询先归一化，命中分数替换为 rerank 分，只做组内比较；
     降级时保留融合序并把 flag 透传，调用方可据此在 trace 里标记。
     """
 

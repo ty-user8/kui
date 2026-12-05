@@ -3,7 +3,7 @@
 FAISS 的 `IndexFlatIP` 不支持带条件的检索，因此过滤在候选层做：先取 `top_k × oversample`
 个候选，再按文档元数据筛，最后截到 `top_k`。
 
-三条降级（REQ-023／REQ-024／REQ-025）：
+三条降级路径：
 - 向量路不可用（索引缺失或调用异常）→ 只用 BM25，标记 `FALLBACK_BM25`
 - 重排超时 → 融合序，标记 `FALLBACK_RERANK_TIMEOUT`（由 rerank 模块给出）
 - 过滤后为空 → 去掉过滤条件重试一次，标记 `FILTER_RELAXED`

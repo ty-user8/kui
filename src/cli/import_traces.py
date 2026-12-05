@@ -2,12 +2,12 @@
 
 明细仍以 JSONL 为准，本命令只做「可重复、不重复」的搬运：
 - 每行记 `source_run_id` 与 `imported_at`，能追到来源文件里的哪一次运行、何时导入；
-- 同一个 `run_id` 重复导入不产生重复行（REQ-045）——按
+- 同一个 `run_id` 重复导入不产生重复行：按
   `(source_run_id, case_id, query_raw, hit_chunk_id, hit_rank)` 计次对账：文件里出现 N 次、
   表里已有 M 行，就补 N−M 行。既幂等，也不把「同一条 query 真被问了两次」压成一条；
 - `--rebuild` 先清空该 `run_id` 的旧行再导入，用于 JSONL 被人工修正后的重建。
 
-JSONL 与表允许短暂不一致（导入失败不影响查询链路），重跑本命令即可对齐（`09-state.md` §4.1）。
+JSONL 与数据库表允许短暂不一致（导入失败不影响查询链路），重跑本命令即可对齐。
 
 用法（项目根目录下）：
     set RAG_DB_PATH=data\\rag.db

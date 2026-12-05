@@ -1,12 +1,11 @@
-"""Agent 配额与运行参数（`CHG-013` §7）。
+"""问答 Agent 配额与运行参数。
 
-三条口径：
+约束：
 
-1. **独立于 `/ask`**：本模块的计数器只服务 Agent；`llm.max_calls` 仍只管 `/ask`，互不挤占。
-2. **可下调、不可上调**：`max_turns` / `max_tool_calls_per_turn` / `max_context_turns` 是成本闸门，
-   配置只能 ≤ 默认值，超过直接拒绝启动（S3 接 `config.agent.*` 时在这里拦，不在调用处拦）。
-3. **拒绝要结构化**：超限抛 `QuotaExceeded`（`AGENT_QUOTA_EXCEEDED`），由编排层折成响应，
-   不静默降级成"少调一次"。
+1. **独立于 `/ask`**：本模块计数器只作用于 Agent，与 `llm.max_calls` 互不挤占。
+2. **三项硬上限只可下调**：`max_turns` / `max_tool_calls_per_turn` / `max_context_turns`
+   只能小于等于默认值，超出在加载阶段直接报错。
+3. **结构化拒绝**：超限抛 `QuotaExceeded`（`AGENT_QUOTA_EXCEEDED`），由编排层转为明确错误。
 """
 
 from __future__ import annotations
@@ -33,7 +32,7 @@ HARD_CAPS = {
 
 
 class QuotaExceeded(RuntimeError):
-    """配额拒绝；`code` 与 `11-errors.md` 同族命名。"""
+    """配额超限异常。"""
 
     code = "AGENT_QUOTA_EXCEEDED"
 
@@ -45,7 +44,7 @@ class QuotaExceeded(RuntimeError):
 
 @dataclass(frozen=True)
 class AgentSettings:
-    """Agent 运行参数；S3 起由 `config.yaml` 的 `agent` 段覆盖，默认值即本文件 `DEFAULTS`。"""
+    """Agent 运行参数；由 `config.yaml` 的 `agent` 段覆盖，默认值取 `DEFAULTS`。"""
 
     max_turns: int = DEFAULTS["max_turns"]
     timeout_seconds: float = DEFAULTS["timeout_seconds"]
@@ -73,10 +72,7 @@ class AgentSettings:
 
     @classmethod
     def from_conf(cls, conf) -> "AgentSettings":
-        """读 `config.agent`（S3 起）；缺段时退回默认值，保证单独用工具/编排的测试不依赖配置。
-
-        三项硬上限仍走 `__post_init__` 的同一条校验：配置把 `max_turns` 写到 3 会在构造时抛错。
-        """
+        """读取 `config.agent`；缺段时回退默认值，三项硬上限仍走同一校验。"""
         section = getattr(conf, "agent", None)
         if section is None:
             return cls()

@@ -1,7 +1,7 @@
 """建索引入口：读 chunks → 编码 → 写 FAISS 索引与元数据。
 
 元数据（`data/index/index-meta.json`）记录模型名、revision、权重文件 SHA-256、
-向量数与索引体积，供 `runs` 表留痕与 CHG-006 的规模回填。
+向量数与索引体积，供 `runs` 表留痕与规模统计使用。
 
 用法（项目根目录下）：
     set RAG_DB_PATH=data\\rag.db
@@ -27,19 +27,25 @@ from src.store.db import connect  # noqa: E402
 NORM_TOLERANCE = 1e-6
 
 
-def read_chunks(conn, doc_ids: list[str] | None = None) -> tuple[list[str], list[str], list[str], list[str]]:
-    sql = "SELECT chunk_id, doc_id, text, heading_path FROM chunks"
+def read_chunks(
+    conn, doc_ids: list[str] | None = None
+) -> tuple[list[str], list[str], list[str], list[str], list[str]]:
+    sql = (
+        "SELECT c.chunk_id, c.doc_id, c.text, c.heading_path, d.title"
+        " FROM chunks c JOIN documents d ON d.doc_id = c.doc_id"
+    )
     params: tuple = ()
     if doc_ids:
-        sql += " WHERE doc_id IN (%s)" % ", ".join("?" for _ in doc_ids)
+        sql += " WHERE c.doc_id IN (%s)" % ", ".join("?" for _ in doc_ids)
         params = tuple(doc_ids)
-    sql += " ORDER BY doc_id, seq"
+    sql += " ORDER BY c.doc_id, c.seq"
     rows = conn.execute(sql, params).fetchall()
     return (
         [row["chunk_id"] for row in rows],
         [row["doc_id"] for row in rows],
         [row["text"] for row in rows],
         [row["heading_path"] or "" for row in rows],
+        [row["title"] or "" for row in rows],
     )
 
 
@@ -59,7 +65,7 @@ def main() -> int:
 
     conn = connect(db_path)
     try:
-        chunk_ids, doc_ids, texts, headings = read_chunks(conn)
+        chunk_ids, doc_ids, texts, headings, titles = read_chunks(conn)
     finally:
         conn.close()
     if not chunk_ids:
@@ -68,9 +74,12 @@ def main() -> int:
 
     started = time.time()
     embedder = Embedder(conf, pathlib.Path(args.model_dir) if args.model_dir else None)
+    inject_title = bool(getattr(conf.split, "inject_title", False))
     truncated_path = truncated_token = 0
     index_texts: list[str] = []
-    for text, heading in zip(texts, headings):
+    for text, heading, title in zip(texts, headings, titles):
+        if inject_title and title:
+            text = "《%s》\n%s" % (title, text)
         if args.inject_heading:
             text, cut_path = build_index_text(heading, text)
             truncated_path += int(cut_path)
@@ -91,8 +100,10 @@ def main() -> int:
     meta = {
         "built_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "normalizer_version": conf.run.normalizer_version,
+        "strategy": conf.split.strategy,
         "chunk_size": conf.split.chunk_size,
         "overlap": conf.split.overlap,
+        "inject_title": inject_title,
         "documents": len(set(doc_ids)),
         "vectors": bundle.ntotal,
         "dim": int(vectors.shape[1]),

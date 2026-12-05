@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 from src.parse.anchor import Structure
 from src.parse.docx_reader import ParsedDocument
-from src.split.fixed import Chunk
+from src.split.fixed import Chunk, article_for_span
 
 
 def _segments(parsed: ParsedDocument, structure: Structure) -> list[tuple[int, int]]:
@@ -126,7 +126,7 @@ def split_recursive(
                     text=piece,
                     char_start=cursor,
                     char_end=cursor + len(piece),
-                    article_no=meta.article_no if meta else None,
+                    article_no=article_for_span(metas, starts, cursor, cursor + len(piece)),
                     heading_path=meta.heading_path if meta else "",
                     n_chars=len(piece),
                 )
@@ -137,7 +137,7 @@ def split_recursive(
 
 
 def main() -> int:
-    """自检：对 v0.2 语料按标题递归切分，打印 chunk 数与跨章节情况。"""
+    """自检：按标题递归切分样本法规，打印 chunk 数与跨章节情况。"""
     import pathlib
     import sys
 

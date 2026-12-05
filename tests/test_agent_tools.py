@@ -1,4 +1,4 @@
-"""Agent 工具层单测（`CHG-013` S1）：schema 结构、参数校验、4 个工具的正常/边界/错误路径，
+"""Agent 工具层单测：schema 结构、参数校验、4 个工具的正常/边界/错误路径，
 以及「同一 query 下工具结果与 `/search` 逐条一致」这条硬验收。
 
 需要真实的 `data/rag.db` 与索引（CI 里在第 10~12 步之后才跑单测，顺序天然满足）；缺失时 skip。
@@ -48,7 +48,7 @@ def find_keys(node, forbidden: set[str], path: str = "root") -> list[str]:
 
 
 class TestSchemaShape(unittest.TestCase):
-    """模型可见 schema 的结构约束（`CHG-013` §5 通用规则）。"""
+    """模型可见 schema 的结构约束。"""
 
     def test_four_tools_in_whitelist(self):
         names = [item["name"] for item in schema.TOOL_SCHEMAS]
@@ -179,7 +179,7 @@ class TestSearchTool(unittest.TestCase):
         self.assertIn(first["path"], ("dense", "fused", "rerank"))
 
     def test_does_not_write_trace_or_runs(self):
-        """工具调用不得产出评测/追踪产物（`CHG-013` §8.1 D1）。"""
+        """工具调用不得产出评测或追踪产物。"""
         trace_file = pathlib.Path(self.conf.paths.trace_file)
         runs_dir = pathlib.Path(self.conf.paths.runs_dir)
         trace_before = trace_file.stat().st_size if trace_file.is_file() else None
@@ -274,7 +274,7 @@ class TestStatsTool(unittest.TestCase):
     def test_counts_match_corpus(self):
         result = tools.dispatch(self.conf, "get_stats", {})
         self.assertEqual(result["documents"], 150)
-        self.assertEqual(result["chunks"], 2704)
+        self.assertEqual(result["chunks"], 10049)
         self.assertTrue(result["categories"])
         self.assertTrue(result["publish_date_range"]["from"])
         self.assertTrue(result["weights_sha256"])

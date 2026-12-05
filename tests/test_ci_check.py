@@ -10,12 +10,12 @@ import unittest
 from scripts.ci_check import CONTINUOUS_METRICS, COUNT_METRICS, attempt_dirs, compare_metrics, load_baseline
 
 BASE = {
-    "recall@1": 0.56,
+    "recall@1": 0.71,
     "recall@3": 0.86,
     "recall@5": 0.90,
     "hitrate@5": 0.90,
-    "mrr": 0.7045,
-    "ndcg@5": 0.754284,
+    "mrr": 0.781833,
+    "ndcg@5": 0.811387,
 }
 
 
@@ -24,7 +24,7 @@ class TestCompare(unittest.TestCase):
         self.assertEqual(compare_metrics(dict(BASE), BASE), [])
 
     def test_improvement_passes(self):
-        better = dict(BASE, **{"recall@5": 0.91, "mrr": 0.71, "ndcg@5": 0.76})
+        better = dict(BASE, **{"recall@5": 0.91, "mrr": 0.80, "ndcg@5": 0.83})
         self.assertEqual(compare_metrics(better, BASE), [])
 
     def test_count_metric_any_drop_fails(self):
@@ -57,7 +57,7 @@ class TestCompare(unittest.TestCase):
 class TestBaselineFile(unittest.TestCase):
     def test_loads_repo_baseline(self):
         payload = load_baseline(pathlib.Path("evals/baseline.json"))
-        self.assertEqual(payload["run_id"], "r31a95a0e1de6")
+        self.assertEqual(payload["run_id"], "r202ba41c7ead")
         self.assertEqual(payload["case_count"], 100)
         for name in COUNT_METRICS + CONTINUOUS_METRICS:
             self.assertIn(name, payload["metrics"])

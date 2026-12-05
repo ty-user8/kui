@@ -36,9 +36,10 @@ model:
   rerank_name: BAAI/bge-reranker-base
 
 split:
-  strategy: fixed
+  strategy: article
   chunk_size: 512
   overlap: 64
+  inject_title: true
 
 retrieval:
   top_k: 5
@@ -46,8 +47,8 @@ retrieval:
   rrf_k: 60
   rerank_top_n: 20
   rerank_timeout_ms: 3000
-  use_bm25: true    # 默认链＝基线「向量 + BM25 融合」（CHG-007）；本值的追认与回滚见 CHG-008
-  use_rerank: false  # v0.3 实验三区间重叠，未启用
+  use_bm25: true     # 默认采用向量 + BM25 RRF 融合检索
+  use_rerank: false  # 本地交叉编码器重排在 CPU 上延迟较高，默认关闭
 
 eval:
   cases_file: evals/cases.csv
@@ -68,10 +69,10 @@ server:
   api_host: 127.0.0.1
   api_port: 8000
   ui_port: 8501
-  # Agent 页面独立端口（CHG-013 §6；app.py／8501 不动）
+  # Agent 页面独立端口
   ui_port_agent: 8502
 
-# Agent 配额与运行参数（CHG-013 §7）。三项上限只可下调：max_turns / max_tool_calls_per_turn / max_context_turns
+# Agent 配额与运行参数（三项上限只可下调：max_turns / max_tool_calls_per_turn / max_context_turns）
 agent:
   max_turns: 2
   timeout_seconds: 30
@@ -84,7 +85,7 @@ agent:
 
 llm:
   # 以下三个 *_env 是覆盖入口（向后兼容）：环境变量有值就用环境变量的值。
-  # 只有 key 是密钥，绝不写进文件；模型名与接口地址非密钥，写在下面的字面值里（CHG-012）。
+  # 密钥只通过环境变量注入，不写入仓库文件；模型名与接口地址提供默认值并允许环境变量覆盖。
   api_key_env: RAG_LLM_API_KEY
   base_url_env: RAG_LLM_BASE_URL
   model_env: RAG_LLM_MODEL

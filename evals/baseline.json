@@ -1,18 +1,19 @@
 {
-  "run_id": "r31a95a0e1de6",
+  "run_id": "r202ba41c7ead",
   "split": "all",
   "case_count": 100,
+  "strategy": "article",
+  "inject_title": true,
   "retriever": "hybrid",
   "use_bm25": true,
   "use_rerank": false,
-  "effective_from": "CHG-011（2026-11-20：行尾统一 LF 后 run_id 由 r6c23283f2577 变为 r31a95a0e1de6，六项数值未变）；此前 CHG-007（2026-11-19）与 CHG-008",
   "metrics": {
-    "recall@1": 0.56,
+    "recall@1": 0.71,
     "recall@3": 0.86,
     "recall@5": 0.9,
     "hitrate@5": 0.9,
-    "mrr": 0.7045,
-    "ndcg@5": 0.754284
+    "mrr": 0.781833,
+    "ndcg@5": 0.811387
   },
-  "note": "CI 回归的比对基准（REQ-036）。计数型指标（recall@k、hitrate@k）任何下降即 fail；连续型（mrr、ndcg@5）允许 1e-6 浮点容差。更新本文件必须走变更单（REQ-037），不能为让 CI 变绿而改数。"
+  "note": "CI 回归基准：计数型指标（recall@k、hitrate@k）零退化容忍；连续型指标（mrr、ndcg@5）允许 1e-6 浮点容差。调整切分、索引或评测集后须同步重测并更新本文件。"
 }

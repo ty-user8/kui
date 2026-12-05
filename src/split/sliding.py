@@ -10,7 +10,7 @@ import bisect
 
 from src.parse.anchor import Structure
 from src.parse.docx_reader import ParsedDocument
-from src.split.fixed import Chunk
+from src.split.fixed import Chunk, article_for_span
 
 SENTENCE_END = "。！？；"
 
@@ -84,7 +84,7 @@ def split_sliding(
                     text=text,
                     char_start=start,
                     char_end=end,
-                    article_no=meta.article_no if meta else None,
+                    article_no=article_for_span(metas, starts, start, end),
                     heading_path=meta.heading_path if meta else "",
                     n_chars=len(text),
                 )
@@ -94,7 +94,7 @@ def split_sliding(
 
 
 def main() -> int:
-    """自检：对 v0.1 两篇文档句子滑窗切分，打印 chunk 数与覆盖字符。"""
+    """自检：对样本法规执行句子滑窗切分，打印 chunk 数与覆盖字符。"""
     import pathlib
     import sys
 

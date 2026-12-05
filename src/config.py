@@ -16,7 +16,7 @@ import yaml
 PROJECT_ROOT = pathlib.Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG_PATH = PROJECT_ROOT / "config.yaml"
 
-STRATEGIES = ("fixed", "recursive", "sliding")
+STRATEGIES = ("fixed", "recursive", "sliding", "article")
 
 
 class ConfigError(RuntimeError):
@@ -53,6 +53,7 @@ class SplitConfig:
     strategy: str
     chunk_size: int
     overlap: int
+    inject_title: bool = False
 
 
 @dataclass(frozen=True)
@@ -97,7 +98,7 @@ class ServerConfig:
     ui_port_agent: int = 8502
 
 
-# Agent 的 8 项默认值（`CHG-013` §7）。与 `src.agent.quota.AgentSettings` 的字段默认值逐项一致，
+# Agent 的 8 项默认值，与 `src.agent.quota.AgentSettings` 保持一致
 # 两边由 tests/test_agent_memory.py 的断言绑定：改一边漏一边会直接红。
 AGENT_DEFAULTS = {
     "max_turns": 2,
@@ -137,7 +138,7 @@ class LlmConfig:
     model_env: str
     timeout_seconds: int
     max_calls: int
-    # 非密钥字面值（CHG-012）：配置里给默认模型名与接口地址，环境变量作覆盖。
+    # 非密钥字面值：配置中提供默认模型名与接口地址，同名环境变量优先覆盖。
     # 缺省为空串，老配置文件不带这两个键也能加载。
     model_name: str = ""
     base_url: str = ""
@@ -214,7 +215,7 @@ def _parse_agent(raw: Mapping[str, Any] | None) -> AgentConfig:
             raise ConfigError("agent.%s 必须为正整数（当前 %r）" % (name, values[name]))
         if values[name] > cap:
             raise ConfigError(
-                "agent.%s 只能下调，不得大于默认上限 %d（当前 %d）：见 CHG-013 §7" % (name, cap, values[name])
+                "agent.%s 只能下调，不得大于默认上限 %d（当前 %d）" % (name, cap, values[name])
             )
     if values["timeout_seconds"] <= 0:
         raise ConfigError("agent.timeout_seconds 必须为正数")
@@ -261,6 +262,7 @@ def load(path: str | pathlib.Path | None = None, require_db: bool = False) -> Co
     strategy = str(_need(split, "strategy", "split"))
     chunk_size = int(_need(split, "chunk_size", "split"))
     overlap = int(_need(split, "overlap", "split"))
+    inject_title = bool(split.get("inject_title", False))
     if strategy not in STRATEGIES:
         raise ConfigError("split.strategy 只允许 %s" % (STRATEGIES,))
     if chunk_size < 32:
@@ -332,7 +334,7 @@ def load(path: str | pathlib.Path | None = None, require_db: bool = False) -> Co
             max_unpacked_mb=max_unpacked_mb,
             max_failure_rate=max_failure_rate,
         ),
-        split=SplitConfig(strategy=strategy, chunk_size=chunk_size, overlap=overlap),
+        split=SplitConfig(strategy=strategy, chunk_size=chunk_size, overlap=overlap, inject_title=inject_title),
         model=ModelConfig(
             embedding_name=str(_need(model, "embedding_name", "model")),
             embedding_dim=embedding_dim,
@@ -405,7 +407,7 @@ def main() -> int:
         return 2
     cache = conf.model_cache_dir()
     print("配置文件: %s" % conf.source)
-    print("语料目录: %s（v0.1 子集 %d 篇）" % (conf.corpus.docs_dir, len(conf.corpus.v01_subset)))
+    print("语料目录: %s（最小子集 %d 篇）" % (conf.corpus.docs_dir, len(conf.corpus.v01_subset)))
     print("数据库: %s" % db_path)
     print("模型缓存: %s" % (cache if cache else "未设置 %s" % conf.model_cache_env))
     print("切分: %s / %d / overlap %d" % (conf.split.strategy, conf.split.chunk_size, conf.split.overlap))

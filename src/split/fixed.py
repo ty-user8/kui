@@ -2,7 +2,7 @@
 
 在基准文本上按窗口滑动：窗口长度 `chunk_size`，步长 `chunk_size - overlap`，
 每个 chunk 记录左闭右开的字符区间，并按区间起点继承所属段落的标题路径与条号。
-切分不改变偏移语义——区间始终相对基准文本（`specs/01-requirements.md` 5.3.2）。
+切分不改变偏移语义，区间始终相对基准文本计算。
 """
 
 from __future__ import annotations
@@ -32,6 +32,19 @@ def _paragraph_at(metas: list[ParagraphMeta], starts: list[int], position: int) 
     """返回起点不大于 `position` 的最后一个段落。"""
     index = bisect.bisect_right(starts, position) - 1
     return metas[index] if index >= 0 else None
+
+
+def article_for_span(metas: list[ParagraphMeta], starts: list[int], start: int, end: int) -> str | None:
+    """确定片段 [start, end) 对应的条号：优先取起点段落，否则取区间内出现的首个条号。"""
+    index = bisect.bisect_right(starts, start) - 1
+    if index >= 0 and metas[index].article_no:
+        return metas[index].article_no
+    probe = max(0, index + 1)
+    while probe < len(metas) and metas[probe].start < end:
+        if metas[probe].article_no:
+            return metas[probe].article_no
+        probe += 1
+    return None
 
 
 def split_fixed(
@@ -71,7 +84,7 @@ def split_fixed(
                     text=text,
                     char_start=start,
                     char_end=end,
-                    article_no=meta.article_no if meta else None,
+                    article_no=article_for_span(metas, starts, start, end),
                     heading_path=meta.heading_path if meta else "",
                     n_chars=len(text),
                 )
@@ -84,7 +97,7 @@ def split_fixed(
 
 
 def main() -> int:
-    """自检：对 v0.1 两篇文档切分，打印 chunk 数与区间覆盖情况。"""
+    """自检：对最小子集两篇文档切分，打印 chunk 数与区间覆盖情况。"""
     import pathlib
     import sys
 

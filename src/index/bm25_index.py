@@ -1,7 +1,7 @@
 """BM25 稀疏索引：jieba 分词 + rank_bm25.BM25Okapi，pickle 持久化。
 
 与向量路的分数不可比（BM25 无上界、可负），只做组内排序，融合在 `retrieve/hybrid.py`
-按排名做 RRF。分词只切词、不做同义扩展；标点与空白丢弃（REQ-019）。
+按排名做 RRF。分词只切词、不做同义扩展；标点与空白丢弃。
 """
 
 from __future__ import annotations
@@ -23,6 +23,19 @@ DROP = re.compile(r"^[\s\W_]+$", re.UNICODE)
 def tokenize(text: str) -> list[str]:
     """中文按词切分，丢弃标点、空白与纯符号。"""
     return [token for token in jieba.lcut(text) if token and not DROP.match(token)]
+
+
+def compose_index_text(text: str, title: str | None = None, article_no: str | None = None) -> str:
+    """构造 BM25 索引文本：补充法规标题与缺失的条号前缀（正文已以该条号开头时不重复拼接）。"""
+    parts: list[str] = []
+    clean_title = (title or "").strip()
+    if clean_title:
+        parts.append(clean_title)
+    clean_article = (article_no or "").strip()
+    if clean_article and not (text or "").lstrip().startswith(clean_article):
+        parts.append(clean_article)
+    parts.append(text or "")
+    return " ".join(parts)
 
 
 @dataclass
@@ -129,11 +142,17 @@ def main() -> int:
 
     conn = connect(db_path)
     try:
-        rows = conn.execute("SELECT chunk_id, text FROM chunks ORDER BY doc_id, seq").fetchall()
+        rows = conn.execute(
+            "SELECT c.chunk_id, c.text, c.article_no, d.title"
+            " FROM chunks c JOIN documents d ON d.doc_id = c.doc_id ORDER BY c.doc_id, c.seq"
+        ).fetchall()
     finally:
         conn.close()
     ids = [row["chunk_id"] for row in rows]
-    texts = [row["text"] for row in rows]
+    if getattr(conf.split, "inject_title", False):
+        texts = [compose_index_text(row["text"], row["title"], row["article_no"]) for row in rows]
+    else:
+        texts = [row["text"] for row in rows]
 
     bundle = build(texts, ids)
     path = save(bundle, conf.paths.index_dir)

@@ -23,6 +23,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from src.config import ConfigError, load  # noqa: E402
 from src.parse.anchor import build_structure  # noqa: E402
 from src.parse.docx_reader import EntryError, check_entry, read_docx  # noqa: E402
+from src.split.article import split_article  # noqa: E402
 from src.split.fixed import split_fixed  # noqa: E402
 from src.split.parent import build_children, build_parents  # noqa: E402
 from src.split.recursive import split_recursive  # noqa: E402
@@ -32,7 +33,7 @@ from src.store.db import apply_migrations, connect, transaction  # noqa: E402
 
 SOURCE_FORMAT = "docx"
 INGEST_RUN_ID = "ingest-" + time.strftime("%Y%m%dT%H%M%S")
-SPLITTERS = {"fixed": split_fixed, "recursive": split_recursive, "sliding": split_sliding}
+SPLITTERS = {"fixed": split_fixed, "recursive": split_recursive, "sliding": split_sliding, "article": split_article}
 
 
 def load_manifest(path: pathlib.Path) -> dict[str, dict]:
@@ -205,7 +206,7 @@ def run_ingest(
     failure_rate = len(failures) / len(files)
     failed_items = [{"file_name": name, "reason": code} for name, code in failures]
     if failure_rate > conf.ingest.max_failure_rate:
-        # 失败率超限：整批不写，避免半批数据（11-errors.md「事务写入失败」不可降级）
+        # 失败率超限：整批中止不落库，避免写入不完整数据
         raise IngestAborted(
             "PARSE_FAILURE_RATE_EXCEEDED",
             "失败率 %.1f%% 超过上限 %.0f%%，整批中止，未写入任何数据"
@@ -333,7 +334,7 @@ def main() -> int:
 
 
 def write_quality_report(conf, db_path, documents: int, chunks: int, parents: int) -> tuple[dict, pathlib.Path]:
-    """质量报告：字符守恒、表格排除量、条号覆盖（CHG-002 项五要求含 `excluded_chars`）。"""
+    """质量报告：字符守恒、表格排除量、条号覆盖率。"""
     conn = connect(db_path)
     try:
         row = conn.execute(

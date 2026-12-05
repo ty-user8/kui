@@ -1,6 +1,6 @@
 name: eval-regression
 
-# REQ-036：CI 跑评测的判定顺序 —— 复现一致 → run_id 未变 → 指标无退化。
+# CI 评测回归判定顺序：复现一致 → run_id 未变 → 指标无退化。
 # 判定逻辑在 scripts/ci_check.py（本地可跑同一份），workflow 只负责把环境与缓存准备好。
 
 on:
@@ -82,7 +82,7 @@ jobs:
           path: |
             data/index
             data/rag.db
-          key: data-${{ hashFiles('corpus/metadata/manifest.json', 'evals/cases.csv', 'config.yaml') }}
+          key: data-${{ hashFiles('corpus/metadata/manifest.json', 'evals/cases.csv', 'config.yaml', 'src/parse/anchor.py', 'src/split/article.py', 'src/cli/build_index.py', 'src/index/bm25_index.py') }}
 
       # 拆成三个独立步骤：失败时 annotation 直接指到某一步，不必翻整段日志
       - name: 增量入库（仅缓存未命中）

@@ -1,7 +1,7 @@
 """评测入口：算指标、定 `run_id`、按 attempt 目录落盘、写 runs 记录。
 
 `run_id` 只由配置指纹决定（不含日期）：同配置跨天、跨次运行都得到同一个 id，
-复现验证靠 `attempt-1/` 与 `attempt-2/` 两个目录比对（REQ-031／REQ-032、6.3 节）。
+复现验证通过比对 `attempt-1/` 与 `attempt-2/` 的 `metrics.json` 完成。
 
 `metrics.json` 只放稳定的数值字段——不含时间戳、不含逐条明细，保证两次运行逐字节可比；
 耗时进 `timing.json`，运行元数据进 `meta.json`。`meta.json` 额外记录本地权重指纹
@@ -48,7 +48,7 @@ def sha256_file(path: pathlib.Path) -> str:
 
 
 def build_run_id(conf, cases_sha: str, corpus_sha: str, doc_count: int) -> tuple[str, str, str]:
-    """返回（run_id, config_hash, 规范串）。规范串字段与 6.3 节一致。"""
+    """返回（run_id, config_hash, 规范串）。"""
     cfg = (
         "seed=%d;model=%s@%s;chunk=%d/%d;topk=%d;cases=%s;corpus=%s;docs=%d;nv=%d"
         % (
@@ -64,6 +64,9 @@ def build_run_id(conf, cases_sha: str, corpus_sha: str, doc_count: int) -> tuple
             conf.run.normalizer_version,
         )
     )
+    inject_title = bool(getattr(conf.split, "inject_title", False))
+    if conf.split.strategy != "fixed" or inject_title:
+        cfg += ";strategy=%s;title=%d" % (conf.split.strategy, int(inject_title))
     config_hash = hashlib.sha256(cfg.encode("utf-8")).hexdigest()
     return "r" + config_hash[:12], config_hash, cfg
 
@@ -184,8 +187,10 @@ def main() -> int:
         "seed": conf.run.seed,
         "model_name": conf.model.embedding_name,
         "model_version": conf.model.embedding_revision,
+        "strategy": conf.split.strategy,
         "chunk_size": conf.split.chunk_size,
         "overlap": conf.split.overlap,
+        "inject_title": bool(getattr(conf.split, "inject_title", False)),
         "top_k": conf.retrieval.top_k,
         "cases_sha256": cases_sha,
         "corpus_sha256": corpus_sha,

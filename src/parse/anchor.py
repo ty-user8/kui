@@ -1,6 +1,6 @@
 """标题路径与条号识别。
 
-依据 `specs/01-requirements.md` 5.3 与 D-008：标题判定同时看段落样式与正文形态，
+标题判定同时看段落样式与正文形态，
 并对目录区做去重——同一标题文本出现多次时，只保留最后一次出现（正文侧），
 前面的目录副本丢弃。语料实测 150 篇中仅 5 篇使用 `Heading` 样式，其余需靠正文正则。
 """
@@ -19,7 +19,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from src.parse.docx_reader import ParsedDocument, ParagraphSpan  # noqa: E402
 
 HEADING_RE = re.compile(r"^\s*第[一二三四五六七八九十百零〇]+[编章节]")
-ARTICLE_RE = re.compile(r"^\s*(第[一二三四五六七八九十百零〇]+条)")
+ARTICLE_RE = re.compile(r"^\s*(第[一二三四五六七八九十百千万零〇]+条(?:之[一二三四五六七八九十]+)?)")
 HEADING_STYLES = ("Heading", "标题")
 TOC_TEXTS = ("目录", "目次")
 
@@ -34,6 +34,7 @@ class ParagraphMeta:
     article_no: str | None
     is_heading: bool
     is_toc_copy: bool
+    is_article_start: bool = False
 
 
 @dataclass(frozen=True)
@@ -113,18 +114,25 @@ def build_structure(parsed: ParsedDocument) -> Structure:
     metas: list[ParagraphMeta] = []
     articles: dict[str, tuple[int, int]] = {}
     duplicates: list[str] = []
+    toc_indices = {i for i, _, label in merged if label}
     current_path = ""
+    current_article: str | None = None
     for span in parsed.paragraphs:
         text = span.text
-        if span.index in kept_index:
+        is_head = span.index in kept_index
+        is_toc = span.index in toc_indices
+        if is_head:
             current_path = normalize_heading(text)
-        match = ARTICLE_RE.match(text)
-        article_no = match.group(1) if match else None
-        if article_no is not None:
-            if article_no in articles:
-                duplicates.append(article_no)
+            current_article = None
+        match = None if (is_head or is_toc) else ARTICLE_RE.match(text)
+        matched_article = match.group(1) if match else None
+        if matched_article is not None:
+            current_article = matched_article
+            if matched_article in articles:
+                duplicates.append(matched_article)
             else:
-                articles[article_no] = (span.start, span.end)
+                articles[matched_article] = (span.start, span.end)
+        para_article = None if (is_head or is_toc) else current_article
         metas.append(
             ParagraphMeta(
                 index=span.index,
@@ -132,9 +140,10 @@ def build_structure(parsed: ParsedDocument) -> Structure:
                 end=span.end,
                 text=text,
                 heading_path=current_path,
-                article_no=article_no,
-                is_heading=span.index in kept_index,
-                is_toc_copy=span.index in {i for i, _, label in merged if label},
+                article_no=para_article,
+                is_heading=is_head,
+                is_toc_copy=is_toc,
+                is_article_start=matched_article is not None,
             )
         )
 

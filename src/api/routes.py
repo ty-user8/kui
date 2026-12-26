@@ -43,6 +43,7 @@ class SearchRequest(BaseModel):
     query: str = Field(min_length=1)
     top_k: int | None = Field(default=None, ge=1, le=service.MAX_TOP_K)
     filters: SearchFilters | None = None
+    use_rerank: bool | None = None
 
 
 class EvalRequest(BaseModel):
@@ -56,6 +57,7 @@ class AskRequest(BaseModel):
 
     query: str = Field(min_length=1)
     top_k: int | None = Field(default=None, ge=1, le=service.MAX_TOP_K)
+    use_rerank: bool | None = None
 
 
 class IngestRequest(BaseModel):
@@ -69,7 +71,7 @@ class IngestRequest(BaseModel):
 def post_search(payload: SearchRequest) -> dict:
     conf = current_config()
     filters = payload.filters.model_dump(exclude_none=True) if payload.filters else None
-    return service.search(conf, payload.query, payload.top_k, filters)
+    return service.search(conf, payload.query, payload.top_k, filters, use_rerank=payload.use_rerank)
 
 
 @router.post("/eval")
@@ -82,7 +84,7 @@ def post_eval(payload: EvalRequest | None = None) -> dict:
 @router.post("/ask")
 def post_ask(payload: AskRequest) -> dict:
     conf = current_config()
-    return service.answer(conf, payload.query, payload.top_k)
+    return service.answer(conf, payload.query, payload.top_k, use_rerank=payload.use_rerank)
 
 
 @router.post("/ingest")

@@ -107,6 +107,7 @@ def flags_note(flags: list[str]) -> str:
     mapping = {
         "FALLBACK_BM25": "向量路不可用，本次只用 BM25 召回",
         "FALLBACK_RERANK_TIMEOUT": "重排超时，已回退到融合顺序",
+        "FALLBACK_RERANK_BUSY": "重排并发繁忙，已回退到融合顺序",
         "FALLBACK_RERANK_UNAVAILABLE": "重排模型不可用，已回退到融合顺序",
         "FILTER_RELAXED": "过滤后无结果，已放宽过滤条件重试",
     }

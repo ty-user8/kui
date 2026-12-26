@@ -139,44 +139,51 @@ def filter_metadata(conf, args: schema.FilterMetadataArgs) -> dict:
     }
 
 
+def get_anchors_batch(conf, chunk_ids: list[str], max_chars: int) -> dict[str, dict]:
+    """批量读取片段原文与元数据：单条 SQL 查询取齐多段正文，缺省字段回退 manifest。"""
+    batch = service.get_anchors_batch(conf, chunk_ids, max_chars)
+    if not batch:
+        return {}
+    need_manifest = any(not (item.get("title") and item.get("source_url")) for item in batch.values())
+    docs_map = _doc_by_id(conf) if need_manifest else {}
+    for item in batch.values():
+        doc = docs_map.get(item.get("doc_id") or "", {})
+        if not item.get("title"):
+            item["title"] = doc.get("title")
+        if not item.get("source_url"):
+            item["source_url"] = doc.get("source_url")
+    return batch
+
+
 def get_anchor_text(conf, args: schema.GetAnchorTextArgs) -> dict:
     """按 `chunk_id` 取正文与锚点；不存在的 id 报 `TOOL_RESULT_EMPTY`。"""
-    meta = service.load_chunk_index(conf).get(args.chunk_id)
-    if meta is None:
+    batch = get_anchors_batch(conf, [args.chunk_id], args.max_chars)
+    payload = batch.get(args.chunk_id)
+    if payload is None:
         raise ToolError(
             "TOOL_RESULT_EMPTY",
             "chunk_id 不存在：%s（只能取自 search_laws 的返回结果）" % args.chunk_id,
             {"chunk_id": args.chunk_id},
         )
-    text = service.load_chunk_texts(conf, [args.chunk_id]).get(args.chunk_id, "")
-    truncated = len(text) > args.max_chars
-    doc = _doc_by_id(conf).get(meta.get("doc_id") or "", {})
-    return {
-        "chunk_id": args.chunk_id,
-        "doc_id": meta.get("doc_id"),
-        "title": meta.get("title") or doc.get("title"),
-        "article_no": meta.get("article_no"),
-        "heading_path": meta.get("heading_path"),
-        "char_start": meta.get("char_start"),
-        "char_end": meta.get("char_end"),
-        "text": text[: args.max_chars],
-        "truncated": truncated,
-        "max_chars": args.max_chars,
-        "source_url": doc.get("source_url"),
-    }
+    return payload
 
 
 def describe_chunks(conf, chunk_ids) -> dict[str, dict]:
     """按 `chunk_id` 取「标题 + 条号」，不读正文：给展示层把引用写成《法规名》第X条用。"""
     index = service.load_chunk_index(conf)
-    titles = _doc_titles(conf)
+    titles: dict[str, str] | None = None
     out: dict[str, dict] = {}
     for chunk_id in chunk_ids:
         meta = index.get(chunk_id)
         if not meta:
             continue
+        title = meta.get("title")
+        if not title:
+            if titles is None:
+                titles = _doc_titles(conf)
+            title = titles.get(meta.get("doc_id") or "", "")
         out[chunk_id] = {
-            "title": meta.get("title") or titles.get(meta.get("doc_id") or "", ""),
+            "title": title,
             "article_no": meta.get("article_no"),
         }
     return out

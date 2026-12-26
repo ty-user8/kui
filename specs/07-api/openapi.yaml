@@ -127,6 +127,10 @@ paths:
                   minimum: 1
                   maximum: 50
                   default: 5
+                use_rerank:
+                  type: boolean
+                  nullable: true
+                  description: 按请求覆盖 retrieval.use_rerank（开启高精度重排档）
       responses:
         "200":
           description: 答案与检索结果；超时或引用越界通过 reason 标记
@@ -161,6 +165,10 @@ components:
             publish_date_to:
               type: string
               format: date
+        use_rerank:
+          type: boolean
+          nullable: true
+          description: 按请求覆盖 retrieval.use_rerank（true=开启 ONNX INT8 重排档，false=低延迟融合档）
     SearchResult:
       type: object
       required: [chunk_id, doc_id, char_start, char_end, score, path]

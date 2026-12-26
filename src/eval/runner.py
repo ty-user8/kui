@@ -21,47 +21,12 @@ from src.store.db import connect
 K_VALUES = (1, 3, 5)
 
 
-def build_retriever(conf):
-    """按配置组装检索链：单路 / 融合 / 融合+重排；任一环节缺失按降级路径退回。"""
-    dense = DenseRetriever(conf)
-    base = dense
-    if conf.retrieval.use_bm25:
-        try:
-            base = HybridRetriever(
-                dense=dense,
-                bm25=bm25_index.load(conf.paths.index_dir),
-                rrf_k=conf.retrieval.rrf_k,
-                candidate_k=conf.retrieval.candidate_k,
-            )
-        except FileNotFoundError:
-            base = dense
+def build_retriever(conf, use_rerank: bool | None = None):
+    """按配置从常驻快照组装检索链：单路 / 融合（含精确条号路由）/ 融合+重排；任一环节缺失按降级路径退回。"""
+    from src.retrieve import registry
 
-    if not conf.retrieval.use_rerank:
-        return base
-
-    from src.retrieve.rerank import RerankedRetriever, Reranker
-
-    cache: dict[str, str] = {}
-
-    def texts_of(chunk_ids: list[str]) -> dict[str, str]:
-        missing = [chunk_id for chunk_id in chunk_ids if chunk_id not in cache]
-        if missing:
-            conn = connect(conf.require_db_path())
-            try:
-                placeholders = ", ".join("?" for _ in missing)
-                rows = conn.execute(
-                    "SELECT chunk_id, text FROM chunks WHERE chunk_id IN (%s)" % placeholders, tuple(missing)
-                ).fetchall()
-                for row in rows:
-                    cache[row["chunk_id"]] = row["text"]
-            finally:
-                conn.close()
-        return {chunk_id: cache.get(chunk_id, "") for chunk_id in chunk_ids}
-
-    reranker = Reranker(conf)
-    if not reranker.ready:
-        return base
-    return RerankedRetriever(base, reranker, texts_of, conf.retrieval.rerank_top_n)
+    snap = registry.get_snapshot(conf)
+    return snap.build_retriever(conf, use_rerank=use_rerank)
 
 
 def load_cases(path: pathlib.Path) -> list[dict]:

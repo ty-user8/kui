@@ -25,7 +25,7 @@ from src.cli.ingest import IngestAborted, run_ingest
 from src.config import ConfigError
 from src.eval import runner
 from src.generate import ask as generate_ask
-from src.retrieve import filtering
+from src.retrieve import filtering, registry
 from src.store.db import connect
 from src.trace import TraceWriter, build_record, read_records
 
@@ -108,14 +108,7 @@ def parse_filters(payload: dict | None) -> filtering.MetadataFilter:
     return flt
 
 
-def current_run_id(conf) -> str:
-    """与 `eval` 入口复用同一配置指纹，保证 `/search` 与 `/eval` 的 `run_id` 一致。"""
-    db_path = conf.require_db_path()
-    conn = connect(db_path)
-    try:
-        doc_count = conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
-    finally:
-        conn.close()
+def _run_id_with_doc_count(conf, doc_count: int) -> str:
     run_id, _config_hash, _cfg = build_run_id(
         conf,
         sha256_file(conf.eval.cases_file),
@@ -125,22 +118,26 @@ def current_run_id(conf) -> str:
     return run_id
 
 
-def load_chunk_index(conf) -> dict[str, dict]:
-    """一次性取回 chunk 及其文档元数据（单机部署、全库数千行，内存占用可控）。
-
-    过滤必须在候选层做（FAISS `IndexFlatIP` 不支持带条件检索），而判定过滤需要文档元数据，
-    所以先把元数据装进内存，再交给 `FilteredRetriever`。
-    """
-    conn: sqlite3.Connection = connect(conf.require_db_path())
+def current_run_id(conf) -> str:
+    """与 `eval` 入口复用同一配置指纹，保证 `/search` 与 `/eval` 的 `run_id` 一致。"""
+    db_path = conf.require_db_path()
+    conn = connect(db_path)
     try:
-        rows = conn.execute(
-            "SELECT c.chunk_id, c.doc_id, c.article_no, c.heading_path, c.char_start, c.char_end,"
-            " c.n_chars, d.title, d.category, d.authority, d.publish_date"
-            " FROM chunks c JOIN documents d ON d.doc_id = c.doc_id"
-        ).fetchall()
+        doc_count = conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
     finally:
         conn.close()
-    return {row["chunk_id"]: dict(row) for row in rows}
+    return _run_id_with_doc_count(conf, int(doc_count))
+
+
+def load_chunk_index(conf) -> dict[str, dict]:
+    """取回 chunk 及其文档元数据；若常驻快照已就绪且库指纹匹配则直接复用内存字典。"""
+    db_path = pathlib.Path(conf.require_db_path()).resolve()
+    current = registry._CURRENT
+    if current is not None and current.key.db_path == str(db_path):
+        docs, chunks = registry._query_counts(db_path)
+        if docs == current.key.doc_count and chunks == current.key.chunk_count:
+            return current.chunk_index
+    return registry._load_chunk_metadata(db_path)
 
 
 def reason_of(hits: list, flags: list[str]) -> str | None:
@@ -164,24 +161,34 @@ def path_of(retriever, flags: list[str]) -> str:
         return "bm25"
     name = type(retriever).__name__
     if name == "RerankedRetriever":
+        if any(flag.startswith("FALLBACK_RERANK_") for flag in flags):
+            return "fused"
         return "rerank"
     if name == "HybridRetriever":
         return "fused"
     return "dense"
 
 
-def search(conf, query: str, top_k: int | None = None, filters: dict | None = None, write_trace: bool = True) -> dict:
-    """VALIDATE → RETRIEVE → FUSE → RERANK → RESPOND。"""
+def search(
+    conf,
+    query: str,
+    top_k: int | None = None,
+    filters: dict | None = None,
+    write_trace: bool = True,
+    use_rerank: bool | None = None,
+) -> dict:
+    """VALIDATE → RETRIEVE（前置过滤 + 条号路由）→ FUSE → RERANK → RESPOND。"""
     started = time.perf_counter()
     text = validate_query(query)
     k = validate_top_k(top_k, conf.retrieval.top_k)
     flt = parse_filters(filters)
 
-    retriever = runner.build_retriever(conf)
+    snap = registry.get_snapshot(conf)
+    retriever = snap.build_retriever(conf, use_rerank=use_rerank, texts_loader=lambda ids: load_chunk_texts(conf, ids))
     if not retriever.ready:
         raise ApiError("INDEX_EMPTY", "索引未建立或为空，请先跑 ingest 与 build_index")
 
-    chunk_index = load_chunk_index(conf)
+    chunk_index = snap.chunk_index
 
     def meta_of(hits: list[tuple[str, float]]) -> dict[str, dict]:
         return {
@@ -190,7 +197,7 @@ def search(conf, query: str, top_k: int | None = None, filters: dict | None = No
             if chunk_index.get(chunk_id) is not None
         }
 
-    wrapped = filtering.FilteredRetriever(retriever, meta_of)
+    wrapped = filtering.FilteredRetriever(retriever, meta_of, all_meta=chunk_index)
     result = wrapped.search(text, k, flt)
     hits = result.hits
     flags = list(result.flags) + list(getattr(retriever, "last_flags", []))
@@ -212,7 +219,17 @@ def search(conf, query: str, top_k: int | None = None, filters: dict | None = No
             }
         )
 
-    run_id = current_run_id(conf)
+    eval_conf = (
+        conf
+        if use_rerank is None
+        else type(conf)(
+            **{
+                **conf.__dict__,
+                "retrieval": type(conf.retrieval)(**{**conf.retrieval.__dict__, "use_rerank": bool(use_rerank)}),
+            }
+        )
+    )
+    run_id = _run_id_with_doc_count(eval_conf, snap.key.doc_count)
     latency = {"total_ms": round((time.perf_counter() - started) * 1000, 2)}
 
     if write_trace:
@@ -255,14 +272,49 @@ def load_chunk_texts(conf, chunk_ids: list[str]) -> dict[str, str]:
     return {row["chunk_id"]: row["text"] for row in rows}
 
 
-def answer(conf, query: str, top_k: int | None = None, client=None) -> dict:
+def get_anchors_batch(conf, chunk_ids: list[str], max_chars: int) -> dict[str, dict]:
+    """批量组装片段元数据与截断正文：内存快照取元数据 + 单条 SQL `IN (...)` 取正文。"""
+    if not chunk_ids:
+        return {}
+    chunk_index = load_chunk_index(conf)
+    valid_ids = [cid for cid in dict.fromkeys(chunk_ids) if cid in chunk_index]
+    if not valid_ids:
+        return {}
+    texts = load_chunk_texts(conf, valid_ids)
+    out: dict[str, dict] = {}
+    for cid in valid_ids:
+        meta = chunk_index[cid]
+        raw_text = texts.get(cid, "")
+        out[cid] = {
+            "chunk_id": cid,
+            "doc_id": meta.get("doc_id"),
+            "title": meta.get("title"),
+            "article_no": meta.get("article_no"),
+            "heading_path": meta.get("heading_path"),
+            "char_start": meta.get("char_start"),
+            "char_end": meta.get("char_end"),
+            "text": raw_text[:max_chars],
+            "truncated": len(raw_text) > max_chars,
+            "max_chars": max_chars,
+            "source_url": meta.get("source_url"),
+        }
+    return out
+
+
+def answer(
+    conf,
+    query: str,
+    top_k: int | None = None,
+    client=None,
+    use_rerank: bool | None = None,
+) -> dict:
     """`/ask`：检索 → 拼 Prompt → 生成 → 引用校验。
 
     检索这一步不写 trace（`write_trace=False`）：`/ask` 不参与离线检索指标与失败归因，
     避免把自由问答请求混入按 `run_id` 分析的 `trace.jsonl`。
     """
     k = validate_top_k(top_k, conf.retrieval.top_k)
-    retrieval = search(conf, query, k, write_trace=False)
+    retrieval = search(conf, query, k, write_trace=False, use_rerank=use_rerank)
     hits = retrieval["results"]
     texts = load_chunk_texts(conf, [hit["chunk_id"] for hit in hits])
     try:
@@ -311,6 +363,7 @@ def ingest(conf, source: str = "v01_subset", doc_ids: list[str] | None = None) -
     except IngestAborted as exc:
         detail = {"failed": exc.failed} if exc.failed else None
         raise ApiError(exc.code, exc.message, detail) from exc
+    registry.invalidate()
     return {
         "run_id": result["run_id"],
         "documents": result["documents"],

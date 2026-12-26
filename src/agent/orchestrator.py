@@ -23,13 +23,13 @@ from __future__ import annotations
 
 import json
 import time
-from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 from src.agent import schema, tools
 from src.agent.quota import AgentSettings, Quota, QuotaExceeded
 from src.generate import citation
 from src.generate.ask import resolve_model
+from src.retrieve.executor import LLM_EXECUTOR, BulkheadBusyError
 
 PROMPT_VERSION = "ask.agent.v1"
 
@@ -212,44 +212,77 @@ def _collect_anchor_texts(
 ):
     """对本次 `search_laws` 的命中自动取正文，返回 (工具轨迹项, 拼给第 2 轮的正文块)。
 
-    只认 `hits`，按顺序去重、封顶 `limit` 个；单个正文由 `max_chars` 截断。
-    取不到不抛：记 `ok=False` 与错误码，模型见不到正文自会答「条文不足」。
+    默认生产路径（`dispatch is tools.dispatch`）走单次批量查库避免 N+1；
+    注入了自定义 `dispatch_fn`（单测替身）时逐条回调 `dispatch` 保持行为一致。
     """
-    entries: list[dict] = []
-    blocks: list[str] = []
+    ordered_ids: list[str] = []
     seen: set[str] = set()
     for result in results:
-        if len(seen) >= limit:
+        if len(ordered_ids) >= limit:
             break
         for hit in result.get("hits") or []:
-            if len(seen) >= limit:
+            if len(ordered_ids) >= limit:
                 break
             chunk_id = hit.get("chunk_id")
             if not chunk_id or chunk_id in seen:
                 continue
             seen.add(chunk_id)
-            args = {"chunk_id": chunk_id, "max_chars": max_chars}
+            ordered_ids.append(chunk_id)
+
+    entries: list[dict] = []
+    blocks: list[str] = []
+    if not ordered_ids:
+        return entries, ""
+
+    if dispatch is tools.dispatch:
+        begin = time.perf_counter()
+        safe_max = min(max(200, int(max_chars)), 2000)
+        batch_map = tools.get_anchors_batch(conf, ordered_ids, safe_max)
+        per_ms = round(((time.perf_counter() - begin) * 1000) / max(1, len(ordered_ids)), 1)
+        for chunk_id in ordered_ids:
+            args = {"chunk_id": chunk_id, "max_chars": safe_max}
             entry = {
                 "name": "get_anchor_text",
                 "args": json.dumps(args, ensure_ascii=False),
                 "ok": False,
                 "auto": True,
+                "elapsed_ms": per_ms,
             }
-            begin = time.perf_counter()
-            try:
-                payload = dispatch(conf, "get_anchor_text", dict(args))
+            payload = batch_map.get(chunk_id)
+            if payload is not None:
                 entry["ok"] = True
                 entry["digest"] = _digest(payload)
                 blocks.append(_format_anchor_block(payload))
                 if refs is not None:
                     _collect_refs(payload, refs)
-            except tools.ToolError as exc:
-                entry["code"] = exc.code
-            except (TypeError, ValueError) as exc:
-                entry["code"] = schema.ToolArgError.code
-                entry["message"] = str(exc)[:120]
-            entry["elapsed_ms"] = round((time.perf_counter() - begin) * 1000, 1)
+            else:
+                entry["code"] = "TOOL_RESULT_EMPTY"
             entries.append(entry)
+        return entries, "\n\n".join(blocks)
+
+    for chunk_id in ordered_ids:
+        args = {"chunk_id": chunk_id, "max_chars": max_chars}
+        entry = {
+            "name": "get_anchor_text",
+            "args": json.dumps(args, ensure_ascii=False),
+            "ok": False,
+            "auto": True,
+        }
+        begin = time.perf_counter()
+        try:
+            payload = dispatch(conf, "get_anchor_text", dict(args))
+            entry["ok"] = True
+            entry["digest"] = _digest(payload)
+            blocks.append(_format_anchor_block(payload))
+            if refs is not None:
+                _collect_refs(payload, refs)
+        except tools.ToolError as exc:
+            entry["code"] = exc.code
+        except (TypeError, ValueError) as exc:
+            entry["code"] = schema.ToolArgError.code
+            entry["message"] = str(exc)[:120]
+        entry["elapsed_ms"] = round((time.perf_counter() - begin) * 1000, 1)
+        entries.append(entry)
     return entries, "\n\n".join(blocks)
 
 
@@ -328,19 +361,21 @@ def run(
                 answer = exc.partial
                 break
         else:
-            executor = ThreadPoolExecutor(max_workers=1)
             try:
-                future = executor.submit(
-                    _call_model, client, model, list(messages), tool_choice, settings.timeout_seconds
+                response = LLM_EXECUTOR.run(
+                    _call_model,
+                    client,
+                    model,
+                    list(messages),
+                    tool_choice,
+                    settings.timeout_seconds,
+                    timeout_s=float(settings.timeout_seconds),
                 )
-                response = future.result(timeout=settings.timeout_seconds)
-            except TimeoutError:
+            except (TimeoutError, BulkheadBusyError):
                 elapsed = round((time.perf_counter() - started) * 1000, 1)
                 return _result(
                     "", [], True, [], [FLAG_AGENT_TIMEOUT], model, tool_trace, elapsed, quota, citation_refs
                 )
-            finally:
-                executor.shutdown(wait=False)
 
         content, tool_calls = _message_of(response)
 

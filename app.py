@@ -23,13 +23,14 @@ import streamlit as st  # noqa: E402
 
 from src.config import ConfigError, load  # noqa: E402
 from src.index import bm25_index  # noqa: E402
+from src.retrieve.article_router import ArticleRouter  # noqa: E402
 from src.retrieve.dense import DenseRetriever  # noqa: E402
-from src.retrieve.hybrid import fuse  # noqa: E402
+from src.retrieve.hybrid import EXACT_ROUTE_WEIGHT, fuse  # noqa: E402
 from src.retrieve.rerank import Reranker  # noqa: E402
 from src.store.db import connect  # noqa: E402
 from src.ui import view  # noqa: E402
 
-RERANK_NOTE = "rerank 在 CPU 上单条约 5 秒，默认关闭"
+RERANK_NOTE = "优先采用 ONNX INT8 量化重排（CPU 单条约 100~300 ms），默认按需勾选开启"
 
 
 @st.cache_resource(show_spinner=False)
@@ -53,8 +54,8 @@ def load_chunks(db_path: str, _stamp: float) -> dict[str, dict]:
     conn = connect(db_path)
     try:
         rows = conn.execute(
-            "SELECT c.chunk_id, c.doc_id, c.article_no, c.heading_path, c.char_start, c.char_end,"
-            " c.n_chars, c.text, d.title FROM chunks c JOIN documents d ON d.doc_id = c.doc_id"
+            "SELECT c.chunk_id, c.doc_id, c.seq, c.article_no, c.heading_path, c.char_start, c.char_end,"
+            " c.n_chars, c.text, d.title, d.publish_date FROM chunks c JOIN documents d ON d.doc_id = c.doc_id"
         ).fetchall()
     finally:
         conn.close()
@@ -118,8 +119,7 @@ def main() -> None:
             max_value=60000,
             value=int(conf.retrieval.rerank_timeout_ms),
             step=500,
-            help="默认取 config 的 rerank_timeout_ms（3000）。CPU 上单条实测 p50 约 5.3 秒，"
-            "按默认值多半会回退到融合序；想看清重排效果可调到 15000 以上。",
+            help="默认取 config 的 rerank_timeout_ms（3000）。导出 ONNX INT8 后 CPU 单条通常在 300 ms 内完成。",
         )
         submitted = st.button("检索", type="primary")
         st.divider()
@@ -145,10 +145,19 @@ def main() -> None:
 
     dense_hits = dense.search(query, candidate_n)
     bm25_hits = bundle.search(query, candidate_n) if bundle is not None else []
-    rankings = [[chunk_id for chunk_id, _ in dense_hits]]
+    rankings: list[list[str]] = []
+    weights: list[float] = []
+    if conf.retrieval.use_article_router:
+        exact_ids = ArticleRouter.from_chunk_index(chunks).route(query)
+        if exact_ids:
+            rankings.append(exact_ids)
+            weights.append(EXACT_ROUTE_WEIGHT)
+    rankings.append([chunk_id for chunk_id, _ in dense_hits])
+    weights.append(1.0)
     if bm25_hits:
         rankings.append([chunk_id for chunk_id, _ in bm25_hits])
-    fused_all = fuse(rankings, conf.retrieval.rrf_k, candidate_n)
+        weights.append(1.0)
+    fused_all = fuse(rankings, conf.retrieval.rrf_k, candidate_n, weights=weights)
 
     st.subheader("两路召回与融合")
     st.caption(
@@ -165,7 +174,12 @@ def main() -> None:
     flags: list[str] = []
     if want_rerank:
         reranker = load_reranker()
-        texts = {chunk_id: chunks.get(chunk_id, {}).get("text", "") for chunk_id, _ in fused_all}
+        texts = {}
+        for chunk_id, _ in fused_all:
+            meta = chunks.get(chunk_id, {})
+            raw_text = meta.get("text", "")
+            title = meta.get("title") or ""
+            texts[chunk_id] = ("《%s》\n%s" % (title, raw_text)) if (conf.split.inject_title and title) else raw_text
         result = reranker.rerank(
             query,
             fused_all,

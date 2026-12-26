@@ -20,9 +20,9 @@ import dataclasses
 import os
 import pathlib
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 from src.generate import citation
+from src.retrieve.executor import LLM_EXECUTOR, BulkheadBusyError
 
 PROMPT_VERSION = "ask.system.v1"
 SYSTEM_PROMPT = "specs/08-prompts/ask.system.v1.md"
@@ -161,17 +161,13 @@ def ask(
     ]
 
     started = time.perf_counter()
-    executor = ThreadPoolExecutor(max_workers=1)
     try:
         _CALLS["n"] += 1
-        future = executor.submit(_call_model, client, messages, model, timeout)
-        answer = future.result(timeout=timeout)
-    except TimeoutError:
+        answer = LLM_EXECUTOR.run(_call_model, client, messages, model, timeout, timeout_s=timeout)
+    except (TimeoutError, BulkheadBusyError):
         return AskResult("", [], True, [], REASON_TIMEOUT, model, PROMPT_VERSION, round(timeout * 1000, 1))
     except Exception as exc:  # 模型侧报错不外抛成 500 裸栈，折成结构化错误
         raise AskError("INTERNAL_ERROR", "模型调用失败：%s" % type(exc).__name__) from exc
-    finally:
-        executor.shutdown(wait=False)
 
     elapsed = round((time.perf_counter() - started) * 1000, 1)
     check = citation.validate(answer, {hit["chunk_id"] for hit in hits})

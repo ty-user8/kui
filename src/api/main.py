@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 import pathlib
 import sys
 import traceback
@@ -35,11 +36,25 @@ def _field_of(error: dict) -> str:
     return ".".join(parts) or "request"
 
 
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    """服务启动时预热常驻检索快照；若环境变量或本地索引尚未就绪则跳过，不阻塞空库启动。"""
+    try:
+        from src.config import load
+        from src.retrieve import registry
+
+        registry.get_snapshot(load())
+    except Exception:
+        pass
+    yield
+
+
 def create_app() -> FastAPI:
     app = FastAPI(
         title="RAG 检索与评测接口",
         version="0.4",
         description="契约见 specs/07-api/openapi.yaml；无鉴权，单机单用户。",
+        lifespan=_lifespan,
     )
     app.include_router(router)
 

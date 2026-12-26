@@ -22,6 +22,10 @@ faiss-cpu>=1.8
 jieba>=0.42
 rank_bm25>=0.2
 
+# CPU INT8 量化重排运行时
+onnx>=1.16
+onnxruntime>=1.19
+
 # HTTP 接口层
 fastapi>=0.110
 uvicorn>=0.30

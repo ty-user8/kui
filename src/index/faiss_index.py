@@ -23,16 +23,42 @@ class IndexBundle:
     index: faiss.Index
     ids: list[str]
 
+    def __post_init__(self) -> None:
+        self._pos_by_id: dict[str, int] = {cid: idx for idx, cid in enumerate(self.ids)}
+
     @property
     def ntotal(self) -> int:
         return int(self.index.ntotal)
 
-    def search(self, query: np.ndarray, top_k: int) -> list[tuple[str, float]]:
-        """单条查询，返回 [(chunk_id, score)]，按分数降序。"""
+    def positions_for(self, allowed_chunk_ids: set[str]) -> np.ndarray:
+        """把允许的 chunk_id 集合映射为升序整数下标数组（供 IDSelectorBatch 前置过滤）。"""
+        if not allowed_chunk_ids:
+            return np.empty((0,), dtype="int64")
+        matched = sorted(self._pos_by_id[cid] for cid in allowed_chunk_ids if cid in self._pos_by_id)
+        return np.asarray(matched, dtype="int64")
+
+    def search(
+        self,
+        query: np.ndarray,
+        top_k: int,
+        allowed_positions: np.ndarray | list[int] | None = None,
+    ) -> list[tuple[str, float]]:
+        """单条查询，返回 [(chunk_id, score)]，按分数降序；传 `allowed_positions` 时仅在子集内检索。"""
+        if top_k <= 0:
+            return []
         vector = np.asarray(query, dtype="float32")
         if vector.ndim == 1:
             vector = vector.reshape(1, -1)
-        scores, positions = self.index.search(vector, top_k)
+        if allowed_positions is not None:
+            pos_arr = np.asarray(allowed_positions, dtype="int64")
+            if pos_arr.size == 0:
+                return []
+            sel = faiss.IDSelectorBatch(pos_arr)
+            params = faiss.SearchParameters(sel=sel)
+            k = min(int(top_k), int(pos_arr.size))
+            scores, positions = self.index.search(vector, k, params=params)
+        else:
+            scores, positions = self.index.search(vector, top_k)
         results: list[tuple[str, float]] = []
         for score, position in zip(scores[0], positions[0]):
             if position < 0:

@@ -46,15 +46,42 @@ class BM25Bundle:
     b: float
     tokens: list[list[str]]
 
+    def __post_init__(self) -> None:
+        self._pos_by_id: dict[str, int] = {cid: idx for idx, cid in enumerate(self.chunk_ids)}
+
     @property
     def ntotal(self) -> int:
         return len(self.chunk_ids)
 
-    def search(self, query: str, top_k: int) -> list[tuple[str, float]]:
-        """返回 [(chunk_id, score)]，按分数降序，只保留分数 > 0 的命中。"""
+    def positions_for(self, allowed_chunk_ids: set[str]) -> list[int]:
+        """将允许的 chunk_id 集合映射为升序整数位置列表。"""
+        if not allowed_chunk_ids:
+            return []
+        return sorted(self._pos_by_id[cid] for cid in allowed_chunk_ids if cid in self._pos_by_id)
+
+    def search(
+        self,
+        query: str,
+        top_k: int,
+        allowed_positions: list[int] | None = None,
+    ) -> list[tuple[str, float]]:
+        """返回 [(chunk_id, score)]，按分数降序，只保留分数 > 0 的命中；传 `allowed_positions` 时仅对子集计分。"""
+        if top_k <= 0:
+            return []
         tokens = tokenize(query)
         if not tokens:
             return []
+        if allowed_positions is not None:
+            if not allowed_positions:
+                return []
+            sub_scores = self.bm25.get_batch_scores(tokens, allowed_positions)
+            scored = [
+                (allowed_positions[idx], float(score))
+                for idx, score in enumerate(sub_scores)
+                if score > 0
+            ]
+            scored.sort(key=lambda item: (-item[1], item[0]))
+            return [(self.chunk_ids[pos], score) for pos, score in scored[:top_k]]
         scores = self.bm25.get_scores(tokens)
         ranked = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)
         results = [(self.chunk_ids[i], float(scores[i])) for i in ranked[:top_k] if scores[i] > 0]

@@ -44,6 +44,8 @@
 | `fastapi` + `uvicorn` | ≥0.110 / ≥0.30 | HTTP 接口 | 30MB | v0.4 | 已装 0.165.0 / 0.54.0（starlette 1.10.0） |
 | `streamlit` | ≥1.35 | 演示页 | 200MB | v0.5 | 已装 1.67.0（连带 pandas 3.1.1 / pyarrow 26.0.1 / altair 6.3.0） |
 | `openai` | ≥1.0 | 云端 LLM 客户端 | 5MB | v0.5 | 已装 3.57.0（仅 `/ask` 用，`eval` 与 CI 不调用） |
+| `onnx` | ≥1.16 | 重排模型导出为标准 ONNX 图 | 3.1MB | CHG-014 | 已装 1.24.0（附 ml-dtypes 0.7.0） |
+| `onnxruntime` | ≥1.19 | CPU 图优化与 INT8 量化推理运行时 | 16.7MB | CHG-014 | 已装 1.32.0（附 flatbuffers 26.12.11） |
 
 模型权重不通过 pip 安装，由 `HF_HOME=.cache/models` 首次加载时下载并缓存：
 
@@ -88,7 +90,7 @@
 | 已知偏差 | 本机 CDN 剥离 `X-Repo-Commit`／`X-Linked-Etag`，`huggingface_hub` 抛 `FileMetadataError` 拒绝下载 LFS 文件；改用 `scripts/download_model.py`（D-022） |
 | wheel 校验 | 126,626,022 字节；sha256 `086f79c7…c619` 与官方索引一致 |
 | 下载方式 | 6 段并行 Range + 尾段补传，实测聚合约 215 KB/s；单连接仅 23~34 KB/s（D-020） |
-| 锁文件 | `requirements.lock.txt` 73 行（`CHG-010` 后；v0.1 初版为 40 行）；`deps_sha256 = 0d407a4951804399336a14e46184bad98d0ad84b53e98d0e62329ee109a20ef0` |
+| 锁文件 | `requirements.lock.txt` 77 行（`CHG-014` 新增 `onnx`／`onnxruntime` 后）；`deps_sha256 = 8125c422f9aac713847c45e6877414c3ac4e9704aca69a5d2e61bd477b7c77b1` |
 
 **锁文件的 torch 行需手工规范化**：`pip freeze` 会把本地安装的 wheel 写成 `torch @ file:///…` 绝对路径，跨机器不可用。规范化由脚本执行，不手改：
 

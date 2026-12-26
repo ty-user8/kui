@@ -15,6 +15,8 @@ from src.index.embedder import Embedder
 
 
 class DenseRetriever:
+    supports_prefilter = True
+
     def __init__(self, conf, bundle: faiss_index.IndexBundle | None = None, embedder: Embedder | None = None) -> None:
         self.conf = conf
         self.embedder = embedder or Embedder(conf)
@@ -31,11 +33,21 @@ class DenseRetriever:
     def ready(self) -> bool:
         return self.bundle is not None and self.bundle.ntotal > 0
 
-    def search(self, query: str, top_k: int | None = None) -> list[tuple[str, float]]:
+    def search(
+        self,
+        query: str,
+        top_k: int | None = None,
+        allowed_chunk_ids: set[str] | None = None,
+    ) -> list[tuple[str, float]]:
         """返回按分数降序的 [(chunk_id, score)]；索引为空返回 []。"""
         if not self.ready:
+            return []
+        if allowed_chunk_ids is not None and not allowed_chunk_ids:
             return []
         k = top_k or self.conf.retrieval.top_k
         vector = self.embedder.encode([query])[0]
         vector = np.asarray(vector, dtype="float32")
+        if allowed_chunk_ids is not None:
+            positions = self.bundle.positions_for(allowed_chunk_ids)
+            return self.bundle.search(vector, k, allowed_positions=positions)
         return self.bundle.search(vector, k)

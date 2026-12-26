@@ -67,6 +67,10 @@ def build_run_id(conf, cases_sha: str, corpus_sha: str, doc_count: int) -> tuple
     inject_title = bool(getattr(conf.split, "inject_title", False))
     if conf.split.strategy != "fixed" or inject_title:
         cfg += ";strategy=%s;title=%d" % (conf.split.strategy, int(inject_title))
+    if bool(getattr(conf.retrieval, "use_article_router", False)):
+        cfg += ";router=1"
+    if bool(getattr(conf.retrieval, "use_rerank", False)):
+        cfg += ";rerank=1/topn=%d" % int(conf.retrieval.rerank_top_n)
     config_hash = hashlib.sha256(cfg.encode("utf-8")).hexdigest()
     return "r" + config_hash[:12], config_hash, cfg
 
@@ -202,6 +206,8 @@ def main() -> int:
         "weights_file": index_meta.get("weights_file"),
         "index_bytes": index_meta.get("total_bytes"),
         "use_bm25": conf.retrieval.use_bm25,
+        "use_article_router": bool(getattr(conf.retrieval, "use_article_router", False)),
+        "use_rerank": bool(getattr(conf.retrieval, "use_rerank", False)),
         "rrf_k": conf.retrieval.rrf_k,
         "candidate_k": conf.retrieval.candidate_k,
     }

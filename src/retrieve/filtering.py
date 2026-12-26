@@ -63,12 +63,19 @@ class FilteredResult:
 
 
 class FilteredRetriever:
-    """在已有检索器外面套一层过滤与降级；`meta_of` 由调用方提供（chunk_id → 文档元数据）。"""
+    """在已有检索器外面套一层过滤与降级；传 `all_meta` 且底层支持前置过滤时直推合法 id 子集。"""
 
-    def __init__(self, base, meta_of, oversample: int = OVERSAMPLE) -> None:
+    def __init__(
+        self,
+        base,
+        meta_of,
+        oversample: int = OVERSAMPLE,
+        all_meta: dict[str, dict] | None = None,
+    ) -> None:
         self.base = base
         self.meta_of = meta_of
         self.oversample = oversample
+        self.all_meta = all_meta
 
     @property
     def ready(self) -> bool:
@@ -77,6 +84,14 @@ class FilteredRetriever:
     def search(self, query: str, top_k: int = 5, flt: MetadataFilter | None = None) -> FilteredResult:
         if flt is None or not flt.active:
             return FilteredResult(self.base.search(query, top_k), [])
+
+        if self.all_meta is not None and getattr(self.base, "supports_prefilter", False):
+            allowed_ids = {cid for cid, meta in self.all_meta.items() if flt.matches(meta)}
+            if allowed_ids:
+                kept = self.base.search(query, top_k, allowed_chunk_ids=allowed_ids)
+                if kept:
+                    return FilteredResult(kept, [])
+            return FilteredResult(self.base.search(query, top_k), [FILTER_RELAXED], relaxed=True)
 
         width = top_k * self.oversample
         hits = self.base.search(query, width)

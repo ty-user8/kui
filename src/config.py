@@ -17,6 +17,7 @@ PROJECT_ROOT = pathlib.Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG_PATH = PROJECT_ROOT / "config.yaml"
 
 STRATEGIES = ("fixed", "recursive", "sliding", "article")
+RERANK_BACKENDS = ("auto", "onnx-int8", "torch")
 
 
 class ConfigError(RuntimeError):
@@ -64,6 +65,7 @@ class ModelConfig:
     batch_size: int
     device: str
     rerank_name: str
+    rerank_backend: str = "auto"
 
 
 @dataclass(frozen=True)
@@ -75,6 +77,7 @@ class RetrievalConfig:
     rerank_timeout_ms: int
     use_bm25: bool
     use_rerank: bool
+    use_article_router: bool = True
 
 
 @dataclass(frozen=True)
@@ -274,6 +277,9 @@ def load(path: str | pathlib.Path | None = None, require_db: bool = False) -> Co
     embedding_dim = int(_need(model, "embedding_dim", "model"))
     if embedding_dim <= 0:
         raise ConfigError("model.embedding_dim 必须为正数")
+    rerank_backend = str(model.get("rerank_backend", "auto") or "auto").strip()
+    if rerank_backend not in RERANK_BACKENDS:
+        raise ConfigError("model.rerank_backend 只允许 %s" % (RERANK_BACKENDS,))
 
     retrieval = _need(raw, "retrieval", "root")
     top_k = int(_need(retrieval, "top_k", "retrieval"))
@@ -342,6 +348,7 @@ def load(path: str | pathlib.Path | None = None, require_db: bool = False) -> Co
             batch_size=int(model.get("batch_size", 16)),
             device=str(model.get("device", "cpu")),
             rerank_name=str(model.get("rerank_name", "")),
+            rerank_backend=rerank_backend,
         ),
         retrieval=RetrievalConfig(
             top_k=top_k,
@@ -351,6 +358,7 @@ def load(path: str | pathlib.Path | None = None, require_db: bool = False) -> Co
             rerank_timeout_ms=int(retrieval.get("rerank_timeout_ms", 3000)),
             use_bm25=bool(retrieval.get("use_bm25", False)),
             use_rerank=bool(retrieval.get("use_rerank", False)),
+            use_article_router=bool(retrieval.get("use_article_router", True)),
         ),
         eval=EvalConfig(
             cases_file=PROJECT_ROOT / str(_need(eval_cfg, "cases_file", "eval")),

@@ -2,7 +2,7 @@
 
 面向中文法律法规 DOCX 语料的本地 RAG 检索与多轮问答项目。系统在单机 CPU 上完成文档解析、按条切分、双路索引（向量 + BM25）、RRF 融合检索、可复现离线评测，并提供 FastAPI 服务、检索回放页面与多轮问答 Agent 页面。
 
-全库包含 150 篇国家法律法规数据库官方 DOCX（1,191,197 字、10,049 个切分片段），在 100 条人工核验的锚点评测集上，默认融合检索的 Recall@1 为 **0.7100**、Recall@5 为 **0.9000**、MRR 为 **0.7818**、nDCG@5 为 **0.8114**。离线检索与 CI 回归全程纯本地计算，不依赖外部向量库，也不发起 LLM API 调用。
+全库包含 150 篇国家法律法规数据库官方 DOCX（1,191,197 字、10,049 个切分片段）。在 100 条人工核验的锚点评测集上，系统提供双档位检索：默认低延迟档（混合检索 + 语料派生精确条号路由，常驻热态 `p50 = 41.7 ms`）Recall@1 为 **0.7200**、Recall@5 为 **0.9100**、MRR 为 **0.7918**；按需开启的 ONNX Runtime INT8 高精度重排档（`top_n=10`，单机 CPU `p50 = 267.4 ms`）Recall@1 达 **0.8100**、Recall@3 达 **0.9300**、Recall@5 达 **0.9400**、MRR 达 **0.8692**。离线检索与 CI 回归全程纯本地计算，不依赖外部向量库，也不发起 LLM API 调用。
 
 ## 目录
 
@@ -30,12 +30,13 @@
     -> BM25       jieba 分词 + 标题/条号增强 -> bm25.pkl (10,049 条)
 
 在线检索与服务（FastAPI :8000 / Streamlit :8501）
+  lifespan 预热常驻快照 RuntimeSnapshot（按库与索引文件指纹原子热切换）
   query
     -> 查询归一化（NFKC + 空白折叠）
-    -> 向量路 top-20 + BM25 top-20 -> RRF 融合 (k=60)
-    -> 候选层元数据过滤（无命中自动放宽并标记 FILTER_RELAXED）
-    -> 可选本地重排（bge-reranker-base，默认关闭，超时回退融合序）
-    -> 输出：/search | /eval | /ingest | /trace | /ask（生成 + 规则引用校验）| 8501 检索回放页
+    -> 原生前置位图过滤（FAISS IDSelectorBatch + BM25 子集打分；确无命中时放宽并标记 FILTER_RELAXED）
+    -> 语料自动派生的精确法条号路由 + 向量路 top-20 + BM25 top-20 -> 加权 RRF 融合 (k=60)
+    -> 可选高精度重排（ONNX Runtime INT8 量化 bge-reranker-base，有界并发舱壁隔离，超时/繁忙回退融合序）
+    -> 输出：/search | /eval | /ingest | /trace | /ask（模型作答 + 规则引用校验）| 8501 检索回放页
 
 多轮问答 Agent（Streamlit :8502，独立进程）
   user prompt
@@ -54,8 +55,9 @@
 | 文档解析 | `python-docx` 按段落顺序拼接基准文本并记录 `[char_start, char_end)` | 校验扩展名、文件大小、OOXML 头与解压规模；保证 `基准字符 + 排除表格字符 = 总字符` |
 | 标题与条号识别 | 段落样式（`Heading`）+ 正则双判章节标题，自动去重目录区；条号继承到同条全部款/项段落 | 150 篇语料中仅 5 篇使用 Word 标题样式；继承后按条切分条号覆盖率达 **98.48%**（9,896 / 10,049），其余 153 个为法规题注与 3 篇无条号决定 |
 | 文本切分 | 默认 `article` 按「第X条」自然边界切分，单条超 512 字按 64 字重叠子切分；无条号文档回退固定窗口 | 避免条款被窗口截断或多条混装；另保留 `fixed`、`recursive`、`sliding` 与 `parent` 策略供对比切换 |
-| 双路索引与融合 | `BAAI/bge-small-zh-v1.5` + FAISS `IndexIDMap2(IndexFlatIP)`；`jieba` + `BM25Okapi`；RRF (`k=60`) | 索引侧默认注入法规标题与缺失条号前缀，不修改 SQLite 正文及字符偏移；两路按排名融合，避免跨量纲归一化 |
-| 过滤与降级 | 候选层 oversample×5 后按 `doc_id` / `category` / `authority` / `publish_date` 过滤 | 支持三条降级路径：`FALLBACK_BM25`（向量路异常）、`FALLBACK_RERANK_TIMEOUT`（重排超时）、`FILTER_RELAXED`（过滤为空放宽重试） |
+| 双路索引与精确路由 | `BAAI/bge-small-zh-v1.5` + FAISS `IndexIDMap2(IndexFlatIP)`；`jieba` + `BM25Okapi`；语料派生条号路由 + 加权 RRF (`k=60`) | 索引侧注入法规标题与条号前缀；仅从入库法规标题自动派生简称与中阿数字条号映射（零人工词表），结构化直达 `<法规名> + 第X条` 查询 |
+| 常驻快照与前置过滤 | `RuntimeSnapshot` 内存指纹缓存 + `BoundedExecutor` 有界并发舱壁；FAISS `IDSelectorBatch` + BM25 子集打分 | 消除逐请求重载模型与全表扫描（热态检索 `p50 = 41.7 ms`，单法规过滤 `p50 = 19.5 ms`）；Agent 自动取证合并为单条批量 SQL 查询 |
+| ONNX INT8 双档重排 | `scripts/export_onnx.py` 导出并动态 INT8 量化 `BAAI/bge-reranker-base`（`1,060.7 MB -> 265.9 MB`），自动回退 PyTorch | 按长度排序微批动态填充，CPU 单条重排延迟从历史 `5,288.8 ms` 降至 **`p50 = 267.4 ms`**；支持请求级 `use_rerank` 按需开启 |
 | 增量入库与追踪 | 按 `text_sha256` 跳过未变更文档与批内重复内容，失败率超过 10% 整批回滚 | 单次检索明细以平台文件锁追加写入 `data/trace.jsonl`（正文截断 80 字摘要），支持幂等导入 SQLite `traces` 表 |
 | 生成与引用校验 | 版本化 Prompt（`specs/08-prompts/`）+ 30 秒超时熔断 + 正则引用白名单校验 | 答案中 `[chunk_id]` 若越界不丢弃回答，返回 `citation_valid=false` 与 `CITATION_INVALID` 标记 |
 | 多轮问答 Agent | 确定性两轮状态机 + 4 个只读工具 + 规则改写 + SQLite 会话存储 + 8502 流式前端 | 配额与 `/ask` 独立；页面仅展示原始提问、流式答案与可读法规依据，不暴露内部 ID、改写过程与工具轨迹 |
@@ -68,31 +70,30 @@
 - **映射规则**：按 `gold` 起点落入 chunk 区间判定命中；单 gold 下 `Recall@k` 与 `HitRate@k` 数值相同。
 - **可复现与回归**：`run_id` 由随机种子、模型名及版本、切分策略与参数、标题增强开关、`top_k`、用例集哈希、语料清单哈希、文档数与归一化版本计算 SHA-256 前 12 位得到，不含日期。`scripts/ci_check.py` 按顺序校验：两次运行 `metrics.json` 逐字节一致 → `run_id` 与基线一致 → 计数型指标零退化、连续型指标允许 `1e-6` 容差。
 
-### 当前基线（100 条全量）
+### 当前基线与双档位表现（100 条全量）
 
-基准配置存放在 `evals/baseline.json`（`run_id = r202ba41c7ead`，`article` 按条切分 + 标题/条号增强 + 向量/BM25 RRF 融合）：
+CI 回归基准存放在 `evals/baseline.json`（`run_id = r4af3b6c0600f`，默认低延迟档，无需在 CI 下载重排模型）；本地导出 ONNX INT8 权重后可按需开启高精度重排档：
 
-| 方案（100 条全量，含 20 条 holdout） | Chunks | 条号覆盖率 | Recall@1 | Recall@3 | Recall@5 | MRR | nDCG@5 | HitRate@5 |
+| 方案（100 条全量，含 20 条 holdout） | Chunks | 单条延迟 p50 / p95 | Recall@1 | Recall@3 | Recall@5 | MRR | nDCG@5 | HitRate@5 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 历史基线：`fixed` (512/64) + 融合 | 2,704 | 53.85% | 0.5600 | 0.8600 | 0.9000 | 0.7045 | 0.7543 | 0.9000 |
-| **当前基线：`article` + 标题/条号增强 + 融合** | **10,049** | **98.48%** | **0.7100** | **0.8600** | **0.9000** | **0.7818** | **0.8114** | **0.9000** |
+| 早期基线：`fixed` (512/64) + 融合（逐请求重载） | 2,704 | 326.0 / 513.5 ms | 0.5600 | 0.8600 | 0.9000 | 0.7045 | 0.7543 | 0.9000 |
+| 按条切分：`article` + 标题/条号增强 + 融合 | 10,049 | — | 0.7100 | 0.8600 | 0.9000 | 0.7818 | 0.8114 | 0.9000 |
+| **默认低延迟档（CI 基线）：+ 常驻快照 + 精确条号路由** | **10,049** | **41.7 / 58.5 ms** | **0.7200** | **0.8700** | **0.9100** | **0.7918** | **0.8214** | **0.9100** |
+| **高精度重排档：+ ONNX INT8 重排（`top_n=10`）** | **10,049** | **267.4 / 454.2 ms** | **0.8100** | **0.9300** | **0.9400** | **0.8692** | **0.8874** | **0.9400** |
 
-### 主要消融对比（`dev` 80 条）
+### 主要消融与性能对比（`dev` 80 条）
 
-所有策略选型仅在 80 条 `dev` 上完成，`holdout` 20 条仅在最终基线验收时评估一次：
+所有策略与候选数选型仅在 80 条 `dev` 上完成，`holdout` 20 条仅在最终验收时评估：
 
 | 实验组（`dev` 80 条） | Chunks | Recall@1 | Recall@3 | Recall@5 | MRR | nDCG@5 | 结论 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | `fixed` 纯向量 | 2,704 | 0.4750 | 0.7125 | 0.8375 | 0.6121 | 0.6683 | 稀疏精确匹配不足 |
 | `fixed` 向量 + BM25 融合 | 2,704 | 0.5500 | 0.8500 | 0.8875 | 0.6948 | 0.7440 | 融合显著优于单路 |
-| `recursive` 按章递归 + 融合 | 3,402 | — | — | 0.6875 | 0.5056 | — | 指标明显下降，不启用 |
-| `sliding` 句子滑窗 + 融合 | 2,918 | — | — | 0.8375 | 0.6065 | — | 弱于固定窗口，不启用 |
-| `parent` 父子切分 + 融合 | 3,090 / 1,084 | 0.5500 | 0.8125 | 0.8500 | 0.6865 | 0.7285 | 略低于单层，保留开关 |
-| `fixed` + BM25(标题+条号) | 2,704 | 0.5625 | 0.8500 | 0.8875 | 0.7010 | 0.7486 | 轻微改善但仍多条混装 |
-| `article` 按条切分（原文）+ 融合 | 10,049 | 0.6875 | 0.8375 | 0.9000 | 0.7706 | 0.8031 | R@1 提升 +13.75 pt |
-| **`article` + 标题/条号增强 + 融合** | **10,049** | **0.7000** | **0.8625** | **0.9000** | **0.7769** | **0.8078** | **R@1 显著提升 +15.00 pt（bootstrap 95% CI `[+0.0250, +0.2625]`），选为默认** |
+| `article` + 标题/条号增强 + 融合 | 10,049 | 0.7000 | 0.8625 | 0.9000 | 0.7769 | 0.8078 | 按条切分 R@1 +15.00 pt |
+| **默认低延迟档：+ 语料派生精确条号路由** | **10,049** | **0.7125** | **0.8750** | **0.9125** | **0.7894** | **0.8203** | **解决编号直达查询，`p50 = 41.7 ms`（单法前置过滤 `19.5 ms`）** |
+| **高精度重排档：+ ONNX INT8 重排（`top_n=10`）** | **10,049** | **0.8000** | **0.9125** | **0.9250** | **0.8573** | **0.8747** | **相对无路由融合 R@1 +10.00 pt（95% CI `[+0.0125, +0.1875]`）、MRR +8.04 pt（95% CI `[+0.0292, +0.1342]`）显著提升** |
 
-重排模型 `BAAI/bge-reranker-base` 在 CPU 上单条检索延迟 p50 为 5,288.8 ms、p95 为 7,385.7 ms（高于 3,000 ms 超时阈值），且配对 bootstrap 区间均跨越 0，因此默认关闭（可通过 `config.yaml` 或 CLI 参数按需开启）。
+重排模型 `BAAI/bge-reranker-base` 经 `scripts/export_onnx.py` 导出并执行 INT8 动态量化后，磁盘权重由 `1,060.7 MB` 压缩至 `265.9 MB`（`3.99x`），单机 CPU 端到端重排检索延迟由同配置 PyTorch FP32 的 `p50 = 1,177.7 ms`（早期 512 窗口 `top_n=20` 为 `5,288.8 ms`）降至 **`p50 = 267.4 ms / p95 = 454.2 ms`**，稳定运行在 `3,000 ms` 超时预算内。
 
 ## 目录结构
 
@@ -107,6 +108,8 @@ rag/
 ├── evals/                      # 100 条评测用例、基线配置、锚点校验脚本与实验记录
 ├── scripts/
 │   ├── download_model.py       # 从 HuggingFace API 分段下载权重并按 SHA-256 校验
+│   ├── export_onnx.py          # 将本地重排模型导出为 ONNX 图并执行 INT8 动态量化
+│   ├── bench_step1.py          # 冷热延迟、FP32/INT8 重排耗时与配对 Bootstrap 实测基准
 │   ├── ci_check.py             # 复现一致性与指标回归检查（本地与 CI 共用）
 │   ├── smoke.py                # 端到端冒烟检查（入库幂等、索引一致、评测、路由装配）
 │   └── normalize_lock.py       # 规范化本地 wheel 锁文件行并输出 deps_sha256
@@ -117,7 +120,7 @@ rag/
 │   ├── parse/                  # docx_reader.py（基准文本与守恒校验）、anchor.py（标题与条号）
 │   ├── split/                  # article.py / fixed.py / recursive.py / sliding.py / parent.py
 │   ├── index/                  # embedder.py / faiss_index.py / bm25_index.py
-│   ├── retrieve/               # dense.py / hybrid.py / filtering.py / normalize.py / rerank.py
+│   ├── retrieve/               # registry.py / executor.py / article_router.py / dense.py / hybrid.py / filtering.py / normalize.py / rerank.py
 │   ├── eval/                   # mapping.py / metrics.py / bootstrap.py / runner.py
 │   ├── store/                  # db.py（SQLite 连接、事务与迁移）、dao.py
 │   ├── cli/                    # ingest.py / build_index.py / eval.py / import_traces.py
@@ -183,7 +186,10 @@ $env:HF_HOME = ".cache/models"
 | 启动 FastAPI 接口（8000） | `.venv\Scripts\python.exe -m src.api.main` |
 | 启动检索回放页（8501） | `.venv\Scripts\python.exe -m streamlit run app.py --server.port 8501` |
 | 启动多轮问答 Agent 页（8502） | `.venv\Scripts\python.exe -m streamlit run app_agent.py --server.port 8502` |
-| 运行全部单元测试（229 例） | `.venv\Scripts\python.exe -m unittest discover -s tests -t .` |
+| 运行全部单元测试 | `.venv\Scripts\python.exe -m unittest discover -s tests -t .` |
+| 导出 ONNX INT8 量化重排模型 | `.venv\Scripts\python.exe scripts\export_onnx.py` |
+| 运行高精度重排档全量评测 | `.venv\Scripts\python.exe -m src.cli.eval --rerank on` |
+| 运行延迟与精度实测基准 | `.venv\Scripts\python.exe scripts\bench_step1.py` |
 | 运行端到端冒烟检查 | `.venv\Scripts\python.exe scripts\smoke.py` |
 | 运行离线回归判定（同 CI） | `.venv\Scripts\python.exe scripts\ci_check.py` |
 | 校验评测集锚点与原文一致 | `.venv\Scripts\python.exe evals\tools\fill_anchors.py --check` |
@@ -209,7 +215,7 @@ $env:HF_HOME = ".cache/models"
 ```bash
 curl -X POST http://127.0.0.1:8000/search \
   -H "Content-Type: application/json" \
-  -d '{"query": "发明专利权的期限是几年", "top_k": 5, "filters": {"category": "法律"}}'
+  -d '{"query": "发明专利权的期限是几年", "top_k": 5, "filters": {"category": "法律"}, "use_rerank": true}'
 ```
 
 降级标记（`NO_MATCH`、`FALLBACK_BM25`、`FALLBACK_RERANK_TIMEOUT`、`FILTER_RELAXED`、`ASK_TIMEOUT`、`CITATION_INVALID`）随 HTTP 200 响应的 `reason` 与 `flags` 字段返回；非法请求、索引为空、缺密钥等异常按统一错误结构 `{"code", "message", "detail"}` 返回对应 4xx/5xx 状态码。
@@ -229,8 +235,9 @@ curl -X POST http://127.0.0.1:8000/search \
 
 | 配置段 | 关键项 | 默认值 | 说明 |
 | --- | --- | --- | --- |
+| `model` | `embedding_name` / `rerank_name` / `rerank_backend` | `BAAI/bge-small-zh-v1.5` / `BAAI/bge-reranker-base` / `auto` | 向量与重排模型名，`auto` 优先加载本地 ONNX INT8 量化模型并兼容 PyTorch 回退 |
 | `split` | `strategy` / `chunk_size` / `overlap` / `inject_title` | `article` / `512` / `64` / `true` | 切分策略、超长条窗口参数与索引侧标题/条号增强开关 |
-| `retrieval` | `top_k` / `candidate_k` / `rrf_k` / `use_bm25` / `use_rerank` | `5` / `20` / `60` / `true` / `false` | 返回条数、两路候选数、RRF 常数与开关 |
+| `retrieval` | `top_k` / `candidate_k` / `rrf_k` / `rerank_top_n` / `use_bm25` / `use_article_router` / `use_rerank` | `5` / `20` / `60` / `10` / `true` / `true` / `false` | 返回条数、候选数、RRF 常数、重排候选数、精确条号路由与默认重排开关 |
 | `agent` | `max_turns` / `max_tool_calls_per_turn` / `max_context_turns` / `max_calls_per_session` / `timeout_seconds` / `session_ttl_hours` | `2` / `3` / `3` / `20` / `30` / `24` | 问答轮数、工具数、上下文轮数（前三项配置只可下调不可上调）与超时/会话 TTL |
 | `llm` | `model_name` / `base_url` / `timeout_seconds` / `max_calls` | `deepseek-flash` / `https://api.deepseek.com` / `30` / `50` | `/ask` 与 Agent 共用的默认模型地址及 `/ask` 独立配额 |
 | `server` | `api_host` / `api_port` / `ui_port` / `ui_port_agent` | `127.0.0.1` / `8000` / `8501` / `8502` | 服务监听地址与端口 |
@@ -240,7 +247,7 @@ curl -X POST http://127.0.0.1:8000/search \
 - **数据来源与合规**：语料来源于国家法律法规数据库官方公开 DOCX（依据《中华人民共和国著作权法》第五条），详见 `corpus/README.md`。同名不同公布日期的法规（水法、商标法、农业法各 2 版）按 `doc_id` 独立入库与检索。
 - **安全与权限**：系统面向本地单机部署，无鉴权与默认账号；密钥仅从环境变量 `RAG_LLM_API_KEY` 读取，不落仓库与日志；不提供删库或删除数据命令，索引重建通过重新执行 CLI 覆盖生成；`trace.jsonl` 仅保留 ≤80 字正文摘要。
 - **已知限制**：
-  1. `bge-reranker-base` 在纯 CPU 上延迟较高（p50 约 5.3 s），默认关闭；有 GPU 或放宽超时时可在配置或 8501 页面中启用。
-  2. 100 条评测集中仍有 10 条未进入 top-5（主要为跨文档主题相近或口语表达与法条措辞差异较大），后续可结合查询扩展或文档级初筛继续优化。
+  1. 高精度重排档需要先通过 `scripts/download_model.py --repo BAAI/bge-reranker-base` 下载原始权重并执行 `scripts/export_onnx.py` 产出本地量化模型（约 266 MB）；未准备该权重时自动走 `FALLBACK_RERANK_UNAVAILABLE` 回退融合排序。
+  2. 100 条评测集中开启重排后仍有 6 条未进入 top-5（主要为跨文档主题相近或口语表达与法条正式术语差异较大），后续可结合法条内交叉引用图谱展开继续优化。
   3. 现有 100 条离线评测集覆盖单轮法规检索，多轮指代与对话问答尚未建立独立的多轮评测集。
   4. `/ask` 与 8502 问答页面依赖外部兼容 OpenAI 协议的模型接口，未设置 `RAG_LLM_API_KEY` 时仅影响生成接口，离线检索与评测不受影响。

@@ -85,6 +85,10 @@ def build_context(hits: list[dict], texts: dict[str, str], limit_chars: int = CO
         heading = (hit.get("heading_path") or "").strip()
         if heading:
             label += "（%s）" % heading
+        if hit.get("validity_label"):
+            label += "【%s】" % hit["validity_label"]
+        if hit.get("path") == "xref":
+            label += "【关联引用补充】"
         body = (texts.get(chunk_id) or "").replace("\n", " ")[:limit_chars]
         lines.append("%s %s" % (label, body))
     return "\n".join(lines)

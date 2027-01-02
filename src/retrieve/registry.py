@@ -22,6 +22,8 @@ from src.retrieve.article_router import ArticleRouter
 from src.retrieve.dense import DenseRetriever
 from src.retrieve.hybrid import HybridRetriever
 from src.retrieve.rerank import RerankedRetriever, Reranker
+from src.retrieve.validity import ValidityCatalog
+from src.retrieve.xref import CrossRefGraph
 from src.store.db import connect
 
 _LOCK = threading.RLock()
@@ -62,6 +64,27 @@ def _query_counts(db_path: pathlib.Path) -> tuple[int, int]:
         conn.close()
 
 
+def _load_chunk_metadata_and_texts(db_path: pathlib.Path) -> tuple[dict[str, dict], dict[str, str]]:
+    if not db_path.is_file():
+        return {}, {}
+    conn: sqlite3.Connection = connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT c.chunk_id, c.doc_id, c.seq, c.article_no, c.heading_path, c.char_start, c.char_end,"
+            " c.n_chars, c.text, d.title, d.category, d.authority, d.publish_date, d.effective_date, d.source_url"
+            " FROM chunks c JOIN documents d ON d.doc_id = c.doc_id"
+        ).fetchall()
+    finally:
+        conn.close()
+    meta_map: dict[str, dict] = {}
+    texts_map: dict[str, str] = {}
+    for row in rows:
+        item = dict(row)
+        texts_map[item["chunk_id"]] = item.pop("text", "") or ""
+        meta_map[item["chunk_id"]] = item
+    return meta_map, texts_map
+
+
 def _load_chunk_metadata(db_path: pathlib.Path) -> dict[str, dict]:
     if not db_path.is_file():
         return {}
@@ -69,7 +92,7 @@ def _load_chunk_metadata(db_path: pathlib.Path) -> dict[str, dict]:
     try:
         rows = conn.execute(
             "SELECT c.chunk_id, c.doc_id, c.seq, c.article_no, c.heading_path, c.char_start, c.char_end,"
-            " c.n_chars, d.title, d.category, d.authority, d.publish_date, d.source_url"
+            " c.n_chars, d.title, d.category, d.authority, d.publish_date, d.effective_date, d.source_url"
             " FROM chunks c JOIN documents d ON d.doc_id = c.doc_id"
         ).fetchall()
     finally:
@@ -104,6 +127,8 @@ class RuntimeSnapshot:
     bm25_bundle: bm25_index.BM25Bundle | None
     chunk_index: dict[str, dict]
     article_router: ArticleRouter
+    xref_graph: CrossRefGraph
+    validity_catalog: ValidityCatalog
     _reranker: Reranker | None = field(default=None, repr=False)
     _reranker_key: tuple[str, str] | None = field(default=None, repr=False)
     _reranker_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
@@ -200,8 +225,11 @@ def _build_snapshot(conf, key: SnapshotKey) -> RuntimeSnapshot:
     except FileNotFoundError:
         b_bundle = None
     embedder = Embedder(conf)
-    chunk_index = _load_chunk_metadata(pathlib.Path(key.db_path))
+    chunk_index, raw_texts = _load_chunk_metadata_and_texts(pathlib.Path(key.db_path))
     router = ArticleRouter.from_chunk_index(chunk_index)
+    xref_graph = CrossRefGraph.build(chunk_index, raw_texts, router=router)
+    manifest_path = getattr(getattr(conf, "corpus", None), "manifest", None)
+    validity_catalog = ValidityCatalog.from_manifest_and_chunks(manifest_path, chunk_index)
     return RuntimeSnapshot(
         key=key,
         embedder=embedder,
@@ -209,6 +237,8 @@ def _build_snapshot(conf, key: SnapshotKey) -> RuntimeSnapshot:
         bm25_bundle=b_bundle,
         chunk_index=chunk_index,
         article_router=router,
+        xref_graph=xref_graph,
+        validity_catalog=validity_catalog,
     )
 
 
@@ -233,3 +263,28 @@ def invalidate() -> None:
     global _CURRENT
     with _LOCK:
         _CURRENT = None
+
+
+def validity_catalog_for_conf(conf, chunk_index: dict[str, dict] | None = None) -> ValidityCatalog:
+    """优先从常驻快照取多版本效力表；快照尚未加载时由 manifest + chunk_index 轻量构建（不触发模型加载）。"""
+    current = _CURRENT
+    if current is not None:
+        try:
+            db_path = str(pathlib.Path(conf.require_db_path()).resolve())
+            if current.key.db_path == db_path:
+                return current.validity_catalog
+        except Exception:
+            pass
+    manifest_path = getattr(getattr(conf, "corpus", None), "manifest", None)
+    return ValidityCatalog.from_manifest_and_chunks(manifest_path, chunk_index or {})
+
+
+def expand_xref_for_conf(conf, seed_chunk_ids: list[str], max_extra: int = 2) -> list[str]:
+    """利用常驻快照执行 1-Hop 交叉引用展开；若快照未建立则返回空列表。"""
+    if not seed_chunk_ids or max_extra <= 0:
+        return []
+    try:
+        snap = get_snapshot(conf)
+    except Exception:
+        return []
+    return snap.xref_graph.expand_1hop(seed_chunk_ids, max_extra=max_extra)

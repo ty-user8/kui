@@ -273,18 +273,20 @@ def load_chunk_texts(conf, chunk_ids: list[str]) -> dict[str, str]:
 
 
 def get_anchors_batch(conf, chunk_ids: list[str], max_chars: int) -> dict[str, dict]:
-    """批量组装片段元数据与截断正文：内存快照取元数据 + 单条 SQL `IN (...)` 取正文。"""
+    """批量组装片段元数据、版本效力状态与截断正文：内存快照取元数据 + 单条 SQL `IN (...)` 取正文。"""
     if not chunk_ids:
         return {}
     chunk_index = load_chunk_index(conf)
     valid_ids = [cid for cid in dict.fromkeys(chunk_ids) if cid in chunk_index]
     if not valid_ids:
         return {}
+    vcat = registry.validity_catalog_for_conf(conf, chunk_index)
     texts = load_chunk_texts(conf, valid_ids)
     out: dict[str, dict] = {}
     for cid in valid_ids:
         meta = chunk_index[cid]
         raw_text = texts.get(cid, "")
+        vinfo = vcat.get(meta.get("doc_id"))
         out[cid] = {
             "chunk_id": cid,
             "doc_id": meta.get("doc_id"),
@@ -297,6 +299,9 @@ def get_anchors_batch(conf, chunk_ids: list[str], max_chars: int) -> dict[str, d
             "truncated": len(raw_text) > max_chars,
             "max_chars": max_chars,
             "source_url": meta.get("source_url"),
+            "effective_date": vinfo.effective_date or meta.get("effective_date"),
+            "validity_status": vinfo.status,
+            "validity_label": vinfo.label,
         }
     return out
 
@@ -308,17 +313,50 @@ def answer(
     client=None,
     use_rerank: bool | None = None,
 ) -> dict:
-    """`/ask`：检索 → 拼 Prompt → 生成 → 引用校验。
-
-    检索这一步不写 trace（`write_trace=False`）：`/ask` 不参与离线检索指标与失败归因，
-    避免把自由问答请求混入按 `run_id` 分析的 `trace.jsonl`。
-    """
+    """`/ask`：检索 → 1-Hop 关联引用补充与版本标注 → 拼 Prompt → 模型作答 → 引用校验。"""
     k = validate_top_k(top_k, conf.retrieval.top_k)
     retrieval = search(conf, query, k, write_trace=False, use_rerank=use_rerank)
-    hits = retrieval["results"]
-    texts = load_chunk_texts(conf, [hit["chunk_id"] for hit in hits])
+    hits = list(retrieval["results"])
+    seed_ids = [hit["chunk_id"] for hit in hits]
+    extra_ids = registry.expand_xref_for_conf(conf, seed_ids, max_extra=2)
+
+    chunk_index = load_chunk_index(conf)
+    vcat = registry.validity_catalog_for_conf(conf, chunk_index)
+
+    context_hits: list[dict] = []
+    for hit in hits:
+        vinfo = vcat.get(hit.get("doc_id"))
+        enriched = dict(hit)
+        if vinfo.label != "现行有效":
+            enriched["validity_label"] = vinfo.label
+        context_hits.append(enriched)
+
+    for cid in extra_ids:
+        meta = chunk_index.get(cid) or {}
+        vinfo = vcat.get(meta.get("doc_id"))
+        xref_hit = {
+            "chunk_id": cid,
+            "doc_id": meta.get("doc_id"),
+            "article_no": meta.get("article_no"),
+            "heading_path": meta.get("heading_path"),
+            "char_start": meta.get("char_start"),
+            "char_end": meta.get("char_end"),
+            "score": 0.0,
+            "path": "xref",
+        }
+        if vinfo.label != "现行有效":
+            xref_hit["validity_label"] = vinfo.label
+        context_hits.append(xref_hit)
+
+    version_flags = vcat.flags_for_docs([h.get("doc_id") for h in context_hits])
+    merged_flags = list(retrieval["flags"])
+    for flag in version_flags:
+        if flag not in merged_flags:
+            merged_flags.append(flag)
+
+    texts = load_chunk_texts(conf, [hit["chunk_id"] for hit in context_hits])
     try:
-        result = generate_ask.ask(conf, query.strip(), hits, texts, client=client, root=PROJECT_ROOT)
+        result = generate_ask.ask(conf, query.strip(), context_hits, texts, client=client, root=PROJECT_ROOT)
     except generate_ask.AskError as exc:
         raise ApiError(exc.code, exc.message) from exc
     return {
@@ -328,8 +366,9 @@ def answer(
         "retrieval": {
             "run_id": retrieval["run_id"],
             "reason": retrieval["reason"],
-            "flags": retrieval["flags"],
+            "flags": merged_flags,
             "results": retrieval["results"],
+            "xref_chunk_ids": extra_ids,
         },
         "reason": result.reason,
         "model": result.model,

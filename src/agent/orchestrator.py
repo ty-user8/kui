@@ -27,9 +27,16 @@ from types import SimpleNamespace
 
 from src.agent import schema, tools
 from src.agent.quota import AgentSettings, Quota, QuotaExceeded
-from src.generate import citation
+from src.generate import citation, guardrail
 from src.generate.ask import resolve_model
+from src.retrieve import registry
 from src.retrieve.executor import LLM_EXECUTOR, BulkheadBusyError
+from src.retrieve.validity import (
+    FLAG_VERSION_AMENDED,
+    FLAG_VERSION_NOT_YET_EFFECTIVE,
+    STATUS_AMENDED,
+    STATUS_NOT_YET_EFFECTIVE,
+)
 
 PROMPT_VERSION = "ask.agent.v1"
 
@@ -192,14 +199,19 @@ def _digest(result: dict) -> dict:
     return {"keys": sorted(result)}
 
 
-def _format_anchor_block(payload: dict) -> str:
-    """正文块：首行给定位信息（chunk_id / 标题 / 条号 / 字符区间），第二行起是正文。"""
+def _format_anchor_block(payload: dict, *, is_xref: bool = False) -> str:
+    """正文块：首行给定位信息（chunk_id / 标题 / 条号 / 效力标签 / 字符区间），第二行起是正文。"""
     head = "[%s] %s" % (payload.get("chunk_id"), payload.get("title") or "（无标题）")
     extra = []
     if payload.get("article_no"):
         extra.append(str(payload["article_no"]))
     if payload.get("heading_path"):
         extra.append(str(payload["heading_path"]))
+    vlabel = (payload.get("validity_label") or "").strip()
+    if vlabel and vlabel != "现行有效":
+        extra.append("【%s】" % vlabel)
+    if is_xref:
+        extra.append("【1-hop关联条文】")
     if payload.get("char_start") is not None and payload.get("char_end") is not None:
         extra.append("字符 %s-%s" % (payload["char_start"], payload["char_end"]))
     if extra:
@@ -208,13 +220,18 @@ def _format_anchor_block(payload: dict) -> str:
 
 
 def _collect_anchor_texts(
-    conf, results, *, max_chars: int, dispatch, limit: int = AUTO_ANCHOR_LIMIT, refs: dict | None = None
+    conf,
+    results,
+    *,
+    max_chars: int,
+    dispatch,
+    limit: int = AUTO_ANCHOR_LIMIT,
+    refs: dict | None = None,
+    allowed_ids: set[str] | None = None,
+    flags_out: list[str] | None = None,
+    evidence_out: dict[str, dict] | None = None,
 ):
-    """对本次 `search_laws` 的命中自动取正文，返回 (工具轨迹项, 拼给第 2 轮的正文块)。
-
-    默认生产路径（`dispatch is tools.dispatch`）走单次批量查库避免 N+1；
-    注入了自定义 `dispatch_fn`（单测替身）时逐条回调 `dispatch` 保持行为一致。
-    """
+    """对本次 `search_laws` 的命中自动取正文（并在生产路径补充最多 2 条 1-Hop 被引用条文）。"""
     ordered_ids: list[str] = []
     seen: set[str] = set()
     for result in results:
@@ -237,24 +254,41 @@ def _collect_anchor_texts(
     if dispatch is tools.dispatch:
         begin = time.perf_counter()
         safe_max = min(max(200, int(max_chars)), 2000)
-        batch_map = tools.get_anchors_batch(conf, ordered_ids, safe_max)
-        per_ms = round(((time.perf_counter() - begin) * 1000) / max(1, len(ordered_ids)), 1)
-        for chunk_id in ordered_ids:
+        xref_ids = registry.expand_xref_for_conf(conf, ordered_ids, max_extra=2)
+        all_ids = ordered_ids + [cid for cid in xref_ids if cid not in seen]
+        batch_map = tools.get_anchors_batch(conf, all_ids, safe_max)
+        per_ms = round(((time.perf_counter() - begin) * 1000) / max(1, len(all_ids)), 1)
+        xref_set = set(xref_ids)
+        for chunk_id in all_ids:
+            is_xref = chunk_id in xref_set and chunk_id not in seen
             args = {"chunk_id": chunk_id, "max_chars": safe_max}
             entry = {
                 "name": "get_anchor_text",
                 "args": json.dumps(args, ensure_ascii=False),
                 "ok": False,
-                "auto": True,
                 "elapsed_ms": per_ms,
             }
+            if is_xref:
+                entry["xref"] = True
+            else:
+                entry["auto"] = True
             payload = batch_map.get(chunk_id)
             if payload is not None:
                 entry["ok"] = True
                 entry["digest"] = _digest(payload)
-                blocks.append(_format_anchor_block(payload))
+                blocks.append(_format_anchor_block(payload, is_xref=is_xref))
                 if refs is not None:
                     _collect_refs(payload, refs)
+                if allowed_ids is not None:
+                    allowed_ids.add(chunk_id)
+                if evidence_out is not None:
+                    evidence_out[chunk_id] = payload
+                if flags_out is not None:
+                    vstatus = payload.get("validity_status")
+                    if vstatus == STATUS_AMENDED and FLAG_VERSION_AMENDED not in flags_out:
+                        flags_out.append(FLAG_VERSION_AMENDED)
+                    elif vstatus == STATUS_NOT_YET_EFFECTIVE and FLAG_VERSION_NOT_YET_EFFECTIVE not in flags_out:
+                        flags_out.append(FLAG_VERSION_NOT_YET_EFFECTIVE)
             else:
                 entry["code"] = "TOOL_RESULT_EMPTY"
             entries.append(entry)
@@ -276,6 +310,8 @@ def _collect_anchor_texts(
             blocks.append(_format_anchor_block(payload))
             if refs is not None:
                 _collect_refs(payload, refs)
+            if evidence_out is not None:
+                evidence_out[chunk_id] = payload
         except tools.ToolError as exc:
             entry["code"] = exc.code
         except (TypeError, ValueError) as exc:
@@ -318,6 +354,23 @@ def run(
     except QuotaExceeded as exc:
         raise AgentError(exc.code, exc.message, exc.detail) from exc
 
+    pre_jur = guardrail.check_pre_generation(text)
+    if pre_jur.abstain:
+        if on_token is not None:
+            on_token(pre_jur.answer)
+        return _result(
+            pre_jur.answer,
+            [],
+            True,
+            [],
+            [pre_jur.flag] if pre_jur.flag else [],
+            resolve_model(conf),
+            [],
+            0.0,
+            quota,
+            {},
+        )
+
     model = resolve_model(conf)
     messages: list[dict] = [{"role": "system", "content": AGENT_SYSTEM_PROMPT}]
     for item in (history or [])[-settings.max_context_turns :]:
@@ -328,6 +381,7 @@ def run(
     tool_trace: list[dict] = []
     search_payloads: list[dict] = []
     citation_refs: dict[str, dict] = {}
+    evidence_chunks: dict[str, dict] = {}
     refs_sent = False
     allowed_ids: set[str] = set()
     answer = ""
@@ -419,6 +473,8 @@ def run(
                 entry["digest"] = _digest(result)
                 allowed_ids.update(_collect_ids(result))
                 _collect_refs(result, citation_refs)
+                if name == "get_anchor_text" and result.get("chunk_id"):
+                    evidence_chunks[result["chunk_id"]] = result
                 if name == "search_laws":
                     search_payloads.append(result)
                 tool_content = json.dumps(result, ensure_ascii=False)
@@ -446,6 +502,9 @@ def run(
                 max_chars=settings.max_tool_chars,
                 dispatch=dispatch,
                 refs=citation_refs,
+                allowed_ids=allowed_ids,
+                flags_out=flags,
+                evidence_out=evidence_chunks,
             )
             tool_trace.extend(auto_entries)
             if body:
@@ -457,15 +516,16 @@ def run(
                     }
                 )
 
-    check = citation.validate(answer, allowed_ids)
-    if not check["valid"]:
-        flags.append(FLAG_CITATION_INVALID)
+    report = guardrail.verify_answer(answer, allowed_ids, evidence_chunks)
+    for gflag in report.flags:
+        if gflag not in flags:
+            flags.append(gflag)
     elapsed = round((time.perf_counter() - started) * 1000, 1)
     return _result(
         answer,
-        check["citations"],
-        check["valid"],
-        check["invalid"],
+        report.citations,
+        report.citation_valid,
+        report.invalid_citations,
         flags,
         model,
         tool_trace,

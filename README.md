@@ -14,6 +14,7 @@
 - [服务启动与常用命令](#服务启动与常用命令)
 - [HTTP 接口](#http-接口)
 - [多轮问答 Agent](#多轮问答-agent)
+- [防幻觉护栏、交叉引用与 MCP 服务](#防幻觉护栏交叉引用与-mcp-服务)
 - [配置说明](#配置说明)
 - [数据来源、安全与已知限制](#数据来源安全与已知限制)
 
@@ -59,8 +60,9 @@
 | 常驻快照与前置过滤 | `RuntimeSnapshot` 内存指纹缓存 + `BoundedExecutor` 有界并发舱壁；FAISS `IDSelectorBatch` + BM25 子集打分 | 消除逐请求重载模型与全表扫描（热态检索 `p50 = 41.7 ms`，单法规过滤 `p50 = 19.5 ms`）；Agent 自动取证合并为单条批量 SQL 查询 |
 | ONNX INT8 双档重排 | `scripts/export_onnx.py` 导出并动态 INT8 量化 `BAAI/bge-reranker-base`（`1,060.7 MB -> 265.9 MB`），自动回退 PyTorch | 按长度排序微批动态填充，CPU 单条重排延迟从历史 `5,288.8 ms` 降至 **`p50 = 267.4 ms`**；支持请求级 `use_rerank` 按需开启 |
 | 增量入库与追踪 | 按 `text_sha256` 跳过未变更文档与批内重复内容，失败率超过 10% 整批回滚 | 单次检索明细以平台文件锁追加写入 `data/trace.jsonl`（正文截断 80 字摘要），支持幂等导入 SQLite `traces` 表 |
-| 生成与引用校验 | 版本化 Prompt（`specs/08-prompts/`）+ 30 秒超时熔断 + 正则引用白名单校验 | 答案中 `[chunk_id]` 若越界不丢弃回答，返回 `citation_valid=false` 与 `CITATION_INVALID` 标记 |
-| 多轮问答 Agent | 确定性两轮状态机 + 4 个只读工具 + 规则改写 + SQLite 会话存储 + 8502 流式前端 | 配额与 `/ask` 独立；页面仅展示原始提问、流式答案与可读法规依据，不暴露内部 ID、改写过程与工具轨迹 |
+| 生成与防幻觉护栏 | 版本化 Prompt + 前置置信度/域外法拒答门控 + 后置四门禁核验（`src/generate/guardrail.py`） | 前置拦截低置信度无关问题与外国本国法（0 次模型调用）；后置校验非空引用、白名单、法名条号回链与中阿数字双向归一的金额/期限/倍数原文对齐 |
+| 交叉引用与时效治理 | 内存 `CrossRefGraph` 1-Hop 关联展开 + `ValidityCatalog` 多版本法规时效状态机 | 自动识别全库 491 处条内/跨法引致条款并在问答取证时按预算补充（封顶 2 条）；区分现行有效、已公布尚未施行与已被新修订版替代 |
+| 多轮问答与 MCP 服务 | 确定性两轮状态机 + 跨法规切换抗污染记忆 + 零依赖标准 MCP `stdio` Server（`src/mcp/server.py`） | 8502 流式前端仅展示原始提问与可读法规依据；同时通过 MCP JSON-RPC 2.0 暴露 5 个结构化工具与 `legal://` 资源供外部智能体客户端接入 |
 
 ## 评测方法与基线指标
 
@@ -110,6 +112,7 @@ rag/
 │   ├── download_model.py       # 从 HuggingFace API 分段下载权重并按 SHA-256 校验
 │   ├── export_onnx.py          # 将本地重排模型导出为 ONNX 图并执行 INT8 动态量化
 │   ├── bench_step1.py          # 冷热延迟、FP32/INT8 重排耗时与配对 Bootstrap 实测基准
+│   ├── eval_agent_guardrails.py # 60 条多轮改写、交叉引用、时效与四门禁确定性评测（0 LLM 调用）
 │   ├── ci_check.py             # 复现一致性与指标回归检查（本地与 CI 共用）
 │   ├── smoke.py                # 端到端冒烟检查（入库幂等、索引一致、评测、路由装配）
 │   └── normalize_lock.py       # 规范化本地 wheel 锁文件行并输出 deps_sha256
@@ -120,12 +123,13 @@ rag/
 │   ├── parse/                  # docx_reader.py（基准文本与守恒校验）、anchor.py（标题与条号）
 │   ├── split/                  # article.py / fixed.py / recursive.py / sliding.py / parent.py
 │   ├── index/                  # embedder.py / faiss_index.py / bm25_index.py
-│   ├── retrieve/               # registry.py / executor.py / article_router.py / dense.py / hybrid.py / filtering.py / normalize.py / rerank.py
+│   ├── retrieve/               # registry.py / executor.py / article_router.py / xref.py / validity.py / dense.py / hybrid.py / filtering.py / normalize.py / rerank.py
 │   ├── eval/                   # mapping.py / metrics.py / bootstrap.py / runner.py
 │   ├── store/                  # db.py（SQLite 连接、事务与迁移）、dao.py
 │   ├── cli/                    # ingest.py / build_index.py / eval.py / import_traces.py
 │   ├── api/                    # main.py / routes.py / service.py / errors.py
-│   ├── generate/               # ask.py / citation.py
+│   ├── generate/               # ask.py / citation.py / guardrail.py
+│   ├── mcp/                    # server.py（标准 MCP JSON-RPC 2.0 stdio 服务端）
 │   ├── ui/                     # view.py（8501 页面纯数据整理函数）
 │   └── agent/                  # schema.py / tools.py / quota.py / memory.py / orchestrator.py / ui.py
 ├── tests/                      # 229 例单元测试（覆盖检索、切分、API、CI、生成与 Agent 全链路）
@@ -186,7 +190,9 @@ $env:HF_HOME = ".cache/models"
 | 启动 FastAPI 接口（8000） | `.venv\Scripts\python.exe -m src.api.main` |
 | 启动检索回放页（8501） | `.venv\Scripts\python.exe -m streamlit run app.py --server.port 8501` |
 | 启动多轮问答 Agent 页（8502） | `.venv\Scripts\python.exe -m streamlit run app_agent.py --server.port 8502` |
+| 启动标准 MCP 服务端（stdio） | `.venv\Scripts\python.exe -m src.mcp.server` |
 | 运行全部单元测试 | `.venv\Scripts\python.exe -m unittest discover -s tests -t .` |
+| 运行 60 条 Agent 与护栏评测 | `.venv\Scripts\python.exe scripts\eval_agent_guardrails.py` |
 | 导出 ONNX INT8 量化重排模型 | `.venv\Scripts\python.exe scripts\export_onnx.py` |
 | 运行高精度重排档全量评测 | `.venv\Scripts\python.exe -m src.cli.eval --rerank on` |
 | 运行延迟与精度实测基准 | `.venv\Scripts\python.exe scripts\bench_step1.py` |
@@ -229,6 +235,36 @@ curl -X POST http://127.0.0.1:8000/search \
 - **上下文记忆与展示**：多轮追问（如指代词、省略短句、相对年份）通过 `src/agent/memory.py` 的纯规则函数在检索前补全，0 次额外模型调用；页面聊天记录始终展示用户的原始提问，不暴露内部改写句、会话 ID、配额数字或工具链。
 - **持久化与隔离**：会话与轮次存放在 SQLite 的 `agent_sessions` 与 `agent_turns` 表（按 `session_ttl_hours` 读时判定过期，无后台清理线程）；问答请求不写入 `data/runs/`、`data/trace.jsonl`、`runs` 表与 `traces` 表，配额计数器独立于 `/ask`。
 
+## 防幻觉护栏、交叉引用与 MCP 服务
+
+### 1. 1-Hop 法条交叉引用展开与多版本时效治理
+- **关联条文展开（`src/retrieve/xref.py`）**：常驻快照启动时自动解析全库 491 处条内自引用（如 `本法第三十六条、第三十八条`）与跨法显式引用（`《XX法》第Y条`）；在 `/ask` 与 Agent 取证阶段自动按排名补充最多 2 条未在 top-k 内的被引用条文并纳入引用白名单。
+- **多版本时效状态机（`src/retrieve/validity.py`）**：针对同名多版本法规（《商标法》《水法》《农业法》），基于 `publish_date` 与 `effective_date` 自动标注 `现行有效`、`已公布尚未施行` 或 `已有新修订版`，并在响应 `flags` 中输出 `VERSION_AMENDED` / `VERSION_NOT_YET_EFFECTIVE`。
+
+### 2. 前后置防幻觉护栏与 60 条确定性评测集
+- **前置拒答门控（`src/generate/guardrail.py`）**：对向量 Top-1 余弦低于 `abstention_min_dense_score`（默认 `0.55`，无精确条号命中）的无关查询标 `ABSTAIN_LOW_CONFIDENCE`，对纯域外本国法查询（豁免涉外中国法）标 `ABSTAIN_OUT_OF_JURISDICTION`，直接短路省去大模型调用。
+- **后置四门禁校验**：依次核验实质回答是否含非空引用（`CITATION_MISSING`）、引用 ID 是否在白名单内（`CITATION_INVALID`）、正文点名的法规/条号是否与证据回链一致（`LAW_BACKLINK_MISMATCH`），以及中阿数字双向归一后的年限/天数/倍数/金额/比例是否出现在原文中（`NUMERIC_UNVERIFIED`）。
+- **确定性评测门禁**：`evals/agent_guardrail_cases.json` 共 60 条分层用例（多轮改写与跨法抗污染 15 条、1-Hop 引用与时效 15 条、前置拒答 15 条、后置四门禁 15 条），执行 `scripts/eval_agent_guardrails.py` 全量 **60 / 60（100%）** 通过，0 次 LLM 调用。
+
+### 3. 标准 MCP Server 接入示例
+`src/mcp/server.py` 基于标准库与 Pydantic 实现零额外依赖的 MCP JSON-RPC 2.0 `stdio` 服务端（强制将非协议输出重定向至 `stderr`），暴露 `search_laws`、`filter_metadata`、`get_anchor_text`、`get_stats`、`verify_legal_answer` 5 个工具以及 `legal://corpus/stats`、`legal://corpus/document/{doc_id}` 资源。客户端 `mcpServers` 配置示例：
+
+```json
+{
+  "mcpServers": {
+    "chinese-laws-rag": {
+      "command": "D:/02-Projects/python/python project/rag/.venv/Scripts/python.exe",
+      "args": ["-m", "src.mcp.server"],
+      "cwd": "D:/02-Projects/python/python project/rag",
+      "env": {
+        "RAG_DB_PATH": "data/rag.db",
+        "HF_HOME": ".cache/models"
+      }
+    }
+  }
+}
+```
+
 ## 配置说明
 
 核心参数均在 `config.yaml` 中维护：
@@ -249,5 +285,5 @@ curl -X POST http://127.0.0.1:8000/search \
 - **已知限制**：
   1. 高精度重排档需要先通过 `scripts/download_model.py --repo BAAI/bge-reranker-base` 下载原始权重并执行 `scripts/export_onnx.py` 产出本地量化模型（约 266 MB）；未准备该权重时自动走 `FALLBACK_RERANK_UNAVAILABLE` 回退融合排序。
   2. 100 条评测集中开启重排后仍有 6 条未进入 top-5（主要为跨文档主题相近或口语表达与法条正式术语差异较大），后续可结合法条内交叉引用图谱展开继续优化。
-  3. 现有 100 条离线评测集覆盖单轮法规检索，多轮指代与对话问答尚未建立独立的多轮评测集。
+  3. 多轮改写、交叉引用、时效与防幻觉护栏已建立 60 条离线确定性回归集（`evals/agent_guardrail_cases.json`），开放式自然对话生成的主观表达质量仍可结合业务反馈持续扩充。
   4. `/ask` 与 8502 问答页面依赖外部兼容 OpenAI 协议的模型接口，未设置 `RAG_LLM_API_KEY` 时仅影响生成接口，离线检索与评测不受影响。

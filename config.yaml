@@ -51,6 +51,7 @@ retrieval:
   use_bm25: true     # 默认采用向量 + BM25 RRF 融合检索
   use_article_router: true  # 基于入库标题自动派生的法规条号精确路由
   use_rerank: false  # 默认保持低延迟混合检索档；可按请求或参数开启 ONNX INT8 重排档
+  abstention_min_dense_score: 0.55  # 生成前置低置信度拒答阈值（低于 dev 库内最小值 0.5698，设为 0 关闭）
 
 eval:
   cases_file: evals/cases.csv

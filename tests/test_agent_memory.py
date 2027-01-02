@@ -86,6 +86,26 @@ class TestRewriteRules(unittest.TestCase):
         self.assertIn("发明专利权的期限", result.query)
         self.assertEqual(result.query.count("发明专利权的期限"), 1)  # 不重复叠加
 
+    def test_compound_words_do_not_false_trigger_pronoun_carryover(self):
+        turns = [{"turn_no": 1, "query_raw": "劳动法第三十六条标准工时是几小时"}]
+        for fresh in ("假冒他人专利要承担什么责任", "请其他机关协助审计要写清哪些事项"):
+            res = memory.rewrite_query(fresh, turns, today=self.TODAY)
+            self.assertEqual(res.rule, memory.RULE_NONE, fresh)
+            self.assertEqual(res.query, fresh)
+
+    def test_explicit_new_statute_switch_resets_subject_unless_comparative_ellipsis(self):
+        turns = [{"turn_no": 1, "query_raw": "发明专利权的期限是几年"}]
+        # 独立切换新法规（即便 <= 8 字带「怎么」或含句内「其中」），不得把上一轮专利法硬拼进来
+        for switched in ("商标法怎么规定的", "商标法对其中驰名商标怎么保护"):
+            res = memory.rewrite_query(switched, turns, today=self.TODAY)
+            self.assertNotIn("发明专利权", res.query, switched)
+            self.assertEqual(res.query, switched)
+
+        # 纯对比省略句「那商标法呢」仍应继承上一轮询问属性
+        comp = memory.rewrite_query("那商标法呢", turns, today=self.TODAY)
+        self.assertEqual(comp.rule, memory.RULE_ELLIPSIS)
+        self.assertIn("发明专利权的期限是几年", comp.query)
+
 
 class TestSessionStore(TempDbCase):
     def test_create_and_reuse(self):

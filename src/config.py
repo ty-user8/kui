@@ -78,6 +78,7 @@ class RetrievalConfig:
     use_bm25: bool
     use_rerank: bool
     use_article_router: bool = True
+    abstention_min_dense_score: float = 0.55
 
 
 @dataclass(frozen=True)
@@ -291,6 +292,9 @@ def load(path: str | pathlib.Path | None = None, require_db: bool = False) -> Co
         raise ConfigError("retrieval.candidate_k 不得小于 top_k")
     if rerank_top_n < top_k:
         raise ConfigError("retrieval.rerank_top_n 不得小于 top_k")
+    abstention_min_dense_score = float(retrieval.get("abstention_min_dense_score", 0.55))
+    if not 0.0 <= abstention_min_dense_score <= 1.0:
+        raise ConfigError("retrieval.abstention_min_dense_score 应在 [0, 1] 内")
 
     eval_cfg = _need(raw, "eval", "root")
     metrics = tuple(str(x) for x in (_need(eval_cfg, "metrics", "eval") or []))
@@ -359,6 +363,7 @@ def load(path: str | pathlib.Path | None = None, require_db: bool = False) -> Co
             use_bm25=bool(retrieval.get("use_bm25", False)),
             use_rerank=bool(retrieval.get("use_rerank", False)),
             use_article_router=bool(retrieval.get("use_article_router", True)),
+            abstention_min_dense_score=abstention_min_dense_score,
         ),
         eval=EvalConfig(
             cases_file=PROJECT_ROOT / str(_need(eval_cfg, "cases_file", "eval")),

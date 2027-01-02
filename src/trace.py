@@ -152,96 +152,52 @@ def read_records(path: pathlib.Path | str, run_id: str | None = None) -> list[di
 
 
 def main() -> int:
-    """自检：真实检索写 3 条 trace，再做 4 线程并发写校验。"""
-    import sys
+    """自检：在临时目录写入 3 条 trace，并做 4 线程并发写校验（纯 L0 自包含，不反向依赖检索层）。"""
+    import tempfile
     import threading
 
-    root = pathlib.Path(__file__).resolve().parents[1]
-    if str(root) not in sys.path:
-        sys.path.insert(0, str(root))
-    from src.config import ConfigError, load
-    from src.retrieve.hybrid import HybridRetriever
-
-    try:
-        conf = load()
-    except ConfigError as exc:
-        print("配置错误: %s" % exc)
-        return 2
-
-    from src.index import bm25_index
-    from src.retrieve.dense import DenseRetriever
-
-    retriever = HybridRetriever(
-        dense=DenseRetriever(conf),
-        bm25=bm25_index.load(conf.paths.index_dir),
-        rrf_k=conf.retrieval.rrf_k,
-        candidate_k=conf.retrieval.candidate_k,
-    )
-    # 自检写独立文件，不污染正式 trace.jsonl
-    probe_file = pathlib.Path(conf.paths.trace_file).with_name("trace-selftest.jsonl")
-    if probe_file.exists():
-        probe_file.unlink()
-    writer = TraceWriter(probe_file)
-    run_id = "selftest-trace"
-    for query in ("发明专利权的期限是几年", "发现数据安全漏洞后要马上做什么", "程序化交易要符合什么要求"):
-        started = time.perf_counter()
-        both = retriever.search_both(query)
-        fused = retriever.search(query, conf.retrieval.top_k)
-        elapsed = (time.perf_counter() - started) * 1000
-        top_id = fused[0][0] if fused else None
-        writer.write(
-            build_record(
-                run_id=run_id,
-                query_raw=query,
-                dense=both["dense"],
-                bm25=both["bm25"],
-                fused=fused,
-                hit_chunk_id=top_id,
-                hit_rank=1 if top_id else None,
-                hit_text=_chunk_text(conf, top_id),
-                latency_ms={"retrieve": elapsed},
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        probe_file = pathlib.Path(tmp_dir) / "trace-selftest.jsonl"
+        writer = TraceWriter(probe_file)
+        run_id = "selftest-trace"
+        for idx, query in enumerate(("发明专利权的期限是几年", "发现数据安全漏洞后要马上做什么", "程序化交易要符合什么要求"), 1):
+            cid = f"doc_selftest_{idx:04d}"
+            writer.write(
+                build_record(
+                    run_id=run_id,
+                    query_raw=query,
+                    dense=[(cid, 0.88)],
+                    bm25=[(cid, 12.5)],
+                    fused=[(cid, 0.032)],
+                    hit_chunk_id=cid,
+                    hit_rank=1,
+                    hit_text="示例条款正文" * 20,
+                    latency_ms={"retrieve": 1.25},
+                )
             )
-        )
-    records = read_records(probe_file, run_id)
-    print("写入 trace %d 条，最新一条字段：%s" % (len(records), sorted(records[-1]) if records else "无"))
-    print("excerpt 长度：%s（上限 %d）" % ([len(r["excerpt"] or "") for r in records], EXCERPT_CHARS))
+        records = read_records(probe_file, run_id)
+        print("写入 trace %d 条，最新一条字段：%s" % (len(records), sorted(records[-1]) if records else "无"))
+        print("excerpt 长度：%s（上限 %d）" % ([len(r["excerpt"] or "") for r in records], EXCERPT_CHARS))
 
-    # 并发写：4 线程各 25 行，验证 100 行完整且无交错
-    probe = pathlib.Path(conf.paths.trace_file).with_name("trace-concurrency-check.jsonl")
-    if probe.exists():
-        probe.unlink()
-    probe_writer = TraceWriter(probe)
+        probe = pathlib.Path(tmp_dir) / "trace-concurrency-check.jsonl"
+        probe_writer = TraceWriter(probe)
 
-    def worker(tag: str, count: int) -> None:
-        for index in range(count):
-            probe_writer.write(
-                build_record(run_id="concurrency-%s" % tag, query_raw="并发写 %s-%d" % (tag, index), latency_ms={"x": index})
-            )
+        def worker(tag: str, count: int) -> None:
+            for index in range(count):
+                probe_writer.write(
+                    build_record(run_id="concurrency-%s" % tag, query_raw="并发写 %s-%d" % (tag, index), latency_ms={"x": index})
+                )
 
-    threads = [threading.Thread(target=worker, args=(str(i), 25)) for i in range(4)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-    lines = probe.read_text(encoding="utf-8").splitlines()
-    parsed = [json.loads(line) for line in lines]
-    ok = len(parsed) == 100 and all(isinstance(item, dict) for item in parsed)
-    probe.unlink()
-    print("并发写：%d 行，可全部解析=%s（临时文件已删）" % (len(parsed), ok))
-    return 0 if ok and len(records) == 3 else 1
-
-
-def _chunk_text(conf, chunk_id: str | None) -> str | None:
-    if not chunk_id:
-        return None
-    from src.store.db import connect
-
-    conn = connect(conf.require_db_path())
-    try:
-        row = conn.execute("SELECT text FROM chunks WHERE chunk_id = ?", (chunk_id,)).fetchone()
-    finally:
-        conn.close()
-    return row["text"] if row else None
+        threads = [threading.Thread(target=worker, args=(str(i), 25)) for i in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        lines = probe.read_text(encoding="utf-8").splitlines()
+        parsed = [json.loads(line) for line in lines]
+        ok = len(parsed) == 100 and all(isinstance(item, dict) for item in parsed)
+        print("并发写：%d 行，可全部解析=%s" % (len(parsed), ok))
+        return 0 if ok and len(records) == 3 else 1
 
 
 if __name__ == "__main__":

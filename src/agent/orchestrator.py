@@ -28,9 +28,9 @@ from types import SimpleNamespace
 from src.agent import schema, tools
 from src.agent.quota import AgentSettings, Quota, QuotaExceeded
 from src.generate import citation, guardrail
-from src.generate.ask import resolve_model
+from src.generate.llm import resolve_model
+from src.infra.executor import LLM_EXECUTOR, BulkheadBusyError
 from src.retrieve import registry
-from src.retrieve.executor import LLM_EXECUTOR, BulkheadBusyError
 from src.retrieve.validity import (
     FLAG_VERSION_AMENDED,
     FLAG_VERSION_NOT_YET_EFFECTIVE,

@@ -39,13 +39,14 @@
     -> 可选高精度重排（ONNX Runtime INT8 量化 bge-reranker-base，有界并发舱壁隔离，超时/繁忙回退融合序）
     -> 输出：/search | /eval | /ingest | /trace | /ask（模型作答 + 规则引用校验）| 8501 检索回放页
 
-多轮问答 Agent（Streamlit :8502，独立进程）
-  user prompt
-    -> 规则式上下文改写（指代/省略/相对年份，0 次模型调用，仅内部检索使用，界面保持原始提问）
+多轮问答 Agent 与 MCP 协议适配（四层单向依赖：L0 基础设施 -> L1 领域引擎 -> L2 应用编排 -> L3 多协议适配）
+  L3 接入层：FastAPI :8000 | Streamlit :8501/:8502 | CLI | MCP stdio Server（彼此零横向耦合，由 AST 架构测试强制守护）
+  L2 编排层：rag_service 统一服务编排 + Agent 两轮确定性状态机
+    -> 规则式上下文改写（指代/省略/相对年份/跨法规主语防污染，0 次模型调用，界面保持原始提问）
     -> 第 1 轮 LLM（function calling：search_laws / filter_metadata / get_anchor_text / get_stats）
-    -> 代码层串行执行工具 + 自动取证（按命中 chunk_id 取正文，最多 5 段）
+    -> 代码层串行执行工具 + 自动取证（按命中 chunk_id 批量取正文与 1-Hop 关联引用）
     -> 第 2 轮 LLM（移除 tools 定义，流式生成中文答案）
-    -> 规则引用校验（[chunk_id] 渲染为可读《法规名》与条号）
+    -> 前置拒答门控与后置四门禁核验（[chunk_id] 渲染为可读《法规名》与条号）
     -> SQLite 持久化（agent_sessions / agent_turns，与检索评测及 CI 完全隔离）
 ```
 
@@ -117,22 +118,25 @@ rag/
 │   ├── smoke.py                # 端到端冒烟检查（入库幂等、索引一致、评测、路由装配）
 │   └── normalize_lock.py       # 规范化本地 wheel 锁文件行并输出 deps_sha256
 ├── specs/                      # SQL 迁移（0001~0004）、OpenAPI 契约、Prompt 模板与设计文档
-├── src/
-│   ├── config.py               # YAML + 环境变量加载与参数校验
-│   ├── trace.py                # 线程/进程安全的 JSONL trace 追加写入
-│   ├── parse/                  # docx_reader.py（基准文本与守恒校验）、anchor.py（标题与条号）
-│   ├── split/                  # article.py / fixed.py / recursive.py / sliding.py / parent.py
-│   ├── index/                  # embedder.py / faiss_index.py / bm25_index.py
-│   ├── retrieve/               # registry.py / executor.py / article_router.py / xref.py / validity.py / dense.py / hybrid.py / filtering.py / normalize.py / rerank.py
-│   ├── eval/                   # mapping.py / metrics.py / bootstrap.py / runner.py
-│   ├── store/                  # db.py（SQLite 连接、事务与迁移）、dao.py
-│   ├── cli/                    # ingest.py / build_index.py / eval.py / import_traces.py
-│   ├── api/                    # main.py / routes.py / service.py / errors.py
-│   ├── generate/               # ask.py / citation.py / guardrail.py
-│   ├── mcp/                    # server.py（标准 MCP JSON-RPC 2.0 stdio 服务端）
-│   ├── ui/                     # view.py（8501 页面纯数据整理函数）
-│   └── agent/                  # schema.py / tools.py / quota.py / memory.py / orchestrator.py / ui.py
-├── tests/                      # 229 例单元测试（覆盖检索、切分、API、CI、生成与 Agent 全链路）
+├── src/                        # 四层单向依赖架构（由 tests/test_architecture_layers.py AST 静态契约守护）
+│   ├── config.py               # [L0] YAML + 环境变量加载与参数校验
+│   ├── trace.py                # [L0] 线程/进程安全的 JSONL trace 追加写入
+│   ├── infra/                  # [L0] errors.py（协议无关异常基类）、executor.py（有界并发舱壁）、hashing.py
+│   ├── store/                  # [L0] db.py（SQLite 连接、事务与迁移）、dao.py
+│   ├── parse/                  # [L1] docx_reader.py（基准文本与守恒校验）、anchor.py（标题与条号）
+│   ├── split/                  # [L1] article.py / fixed.py / recursive.py / sliding.py / parent.py
+│   ├── index/                  # [L1] embedder.py / faiss_index.py / bm25_index.py
+│   ├── ingest/                 # [L1] pipeline.py（解析、切分、增量判定、事务入库与质量报告流水线）
+│   ├── retrieve/               # [L1] registry.py / article_router.py / xref.py / validity.py / dense.py / hybrid.py / filtering.py / normalize.py / rerank.py
+│   ├── eval/                   # [L1] run_id.py / mapping.py / metrics.py / bootstrap.py / runner.py
+│   ├── generate/               # [L1] llm.py / ask.py / citation.py / guardrail.py
+│   ├── services/               # [L2] rag_service.py（协议无关的检索、问答、评测与入库应用服务编排）
+│   ├── agent/                  # [L2] schema.py / tools.py / quota.py / memory.py / orchestrator.py（ui.py 属 L3）
+│   ├── cli/                    # [L3] ingest.py / build_index.py / eval.py / import_traces.py
+│   ├── api/                    # [L3] main.py / routes.py / service.py / errors.py（FastAPI HTTP 适配层）
+│   ├── mcp/                    # [L3] server.py（标准 MCP JSON-RPC 2.0 stdio 适配层）
+│   └── ui/                     # [L3] view.py（8501 页面展示数据适配层）
+├── tests/                      # 284 例单元测试（含 AST 分层架构契约、检索、切分、护栏、MCP、API、CI 与 Agent 全链路）
 ├── .github/workflows/eval.yml  # GitHub Actions 离线回归流水线
 └── data/                       # 本地运行产物（rag.db、index/、runs/、trace.jsonl，不入库）
 ```

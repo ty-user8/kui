@@ -22,7 +22,8 @@ import pathlib
 import time
 
 from src.generate import citation, guardrail
-from src.retrieve.executor import LLM_EXECUTOR, BulkheadBusyError
+from src.generate.llm import resolve_base_url, resolve_model
+from src.infra.executor import LLM_EXECUTOR, BulkheadBusyError
 
 PROMPT_VERSION = "ask.system.v1"
 SYSTEM_PROMPT = "specs/08-prompts/ask.system.v1.md"
@@ -93,16 +94,6 @@ def build_context(hits: list[dict], texts: dict[str, str], limit_chars: int = CO
         body = (texts.get(chunk_id) or "").replace("\n", " ")[:limit_chars]
         lines.append("%s %s" % (label, body))
     return "\n".join(lines)
-
-
-def resolve_model(conf) -> str:
-    """模型名：环境变量优先（便于临时换模型），否则用 `config.yaml` 的字面值。"""
-    return os.environ.get(conf.llm.model_env, "").strip() or (getattr(conf.llm, "model_name", "") or "").strip()
-
-
-def resolve_base_url(conf) -> str:
-    """接口地址：环境变量优先，否则用 `config.yaml` 的字面值；都没有返回空串。"""
-    return os.environ.get(conf.llm.base_url_env, "").strip() or (getattr(conf.llm, "base_url", "") or "").strip()
 
 
 def _resolve_client(conf, client):

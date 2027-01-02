@@ -29,11 +29,11 @@ if str(PROJECT_ROOT) not in sys.path:
 from pydantic import BaseModel, ConfigDict, Field, ValidationError  # noqa: E402
 
 from src.agent import schema, tools  # noqa: E402
-from src.api import service  # noqa: E402
-from src.api.errors import ApiError  # noqa: E402
 from src.config import ConfigError, load  # noqa: E402
 from src.generate import guardrail  # noqa: E402
+from src.infra.errors import ServiceError  # noqa: E402
 from src.retrieve import registry  # noqa: E402
+from src.services import rag_service as service  # noqa: E402
 
 SERVER_NAME = "chinese-laws-rag-mcp"
 SERVER_VERSION = "1.0.0"
@@ -280,7 +280,7 @@ class McpServer:
                 )
 
             return _tool_response({"code": "TOOL_NOT_FOUND", "message": "未知工具：%s" % name}, is_error=True)
-        except (tools.ToolError, schema.ToolArgError, ApiError) as exc:
+        except (tools.ToolError, schema.ToolArgError, ServiceError) as exc:
             return _tool_response({"code": getattr(exc, "code", "TOOL_ERROR"), "message": str(exc)}, is_error=True)
 
     def _read_resource(self, req_id: Any, params: dict) -> dict:

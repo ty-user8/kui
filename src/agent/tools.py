@@ -17,8 +17,8 @@ import pathlib
 from collections import Counter
 
 from src.agent import schema
-from src.api import service
-from src.api.errors import ApiError
+from src.infra.errors import ServiceError
+from src.services import rag_service as service
 from src.store import dao
 from src.store.db import connect
 
@@ -82,7 +82,7 @@ def search_laws(conf, args: schema.SearchLawsArgs) -> dict:
     """语义检索：与 `/search` 同一条链路、同样参数，只是不写 trace。"""
     try:
         result = service.search(conf, args.query, args.top_k, _filter_payload(args), write_trace=False)
-    except ApiError as exc:
+    except ServiceError as exc:
         raise ToolError(exc.code, exc.message, exc.detail) from exc
 
     titles = _doc_titles(conf)

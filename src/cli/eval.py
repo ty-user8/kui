@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import pathlib
 import sys
@@ -29,61 +28,16 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from src.config import ConfigError, load  # noqa: E402
 from src.eval import runner  # noqa: E402
+from src.eval.run_id import (  # noqa: E402
+    METRIC_NOTE,
+    METRIC_ORDER,
+    build_run_id,
+    next_attempt,
+    sha256_file,
+    write_json,
+)
 from src.store import dao  # noqa: E402
 from src.store.db import apply_migrations, connect, transaction  # noqa: E402
-
-METRIC_ORDER = ("recall@1", "recall@3", "recall@5", "mrr", "ndcg@5", "hitrate@5")
-METRIC_NOTE = (
-    "单 gold 口径下 Recall@k 与 HitRate@k 数值相同：一条 query 只有一个相关目标，"
-    "命中即 1、否则 0，两者共用同一判定；保留两个名字是因为报告中含义不同。"
-)
-
-
-def sha256_file(path: pathlib.Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
-def build_run_id(conf, cases_sha: str, corpus_sha: str, doc_count: int) -> tuple[str, str, str]:
-    """返回（run_id, config_hash, 规范串）。"""
-    cfg = (
-        "seed=%d;model=%s@%s;chunk=%d/%d;topk=%d;cases=%s;corpus=%s;docs=%d;nv=%d"
-        % (
-            conf.run.seed,
-            conf.model.embedding_name,
-            conf.model.embedding_revision,
-            conf.split.chunk_size,
-            conf.split.overlap,
-            conf.retrieval.top_k,
-            cases_sha,
-            corpus_sha,
-            doc_count,
-            conf.run.normalizer_version,
-        )
-    )
-    inject_title = bool(getattr(conf.split, "inject_title", False))
-    if conf.split.strategy != "fixed" or inject_title:
-        cfg += ";strategy=%s;title=%d" % (conf.split.strategy, int(inject_title))
-    if bool(getattr(conf.retrieval, "use_article_router", False)):
-        cfg += ";router=1"
-    if bool(getattr(conf.retrieval, "use_rerank", False)):
-        cfg += ";rerank=1/topn=%d" % int(conf.retrieval.rerank_top_n)
-    config_hash = hashlib.sha256(cfg.encode("utf-8")).hexdigest()
-    return "r" + config_hash[:12], config_hash, cfg
-
-
-def next_attempt(run_dir: pathlib.Path) -> int:
-    if not run_dir.is_dir():
-        return 1
-    existing = [int(p.name.split("-")[1]) for p in run_dir.glob("attempt-*") if p.name.split("-")[1].isdigit()]
-    return max(existing, default=0) + 1
-
-
-def write_json(path: pathlib.Path, payload: dict) -> None:
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
 def main() -> int:

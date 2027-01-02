@@ -20,7 +20,7 @@ import streamlit as st
 
 from src.agent import memory, orchestrator, quota, tools
 from src.config import ConfigError, load
-from src.generate.ask import resolve_base_url, resolve_model
+from src.generate.llm import resolve_base_url, resolve_model
 
 LOGGER = logging.getLogger(__name__)
 

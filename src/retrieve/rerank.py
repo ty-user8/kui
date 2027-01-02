@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from src.retrieve.executor import RERANK_EXECUTOR, BoundedExecutor, BulkheadBusyError
+from src.infra.executor import RERANK_EXECUTOR, BoundedExecutor, BulkheadBusyError
 
 TIMEOUT_FLAG = "FALLBACK_RERANK_TIMEOUT"
 UNAVAILABLE_FLAG = "FALLBACK_RERANK_UNAVAILABLE"

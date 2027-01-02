@@ -1,10 +1,17 @@
-"""错误码到 HTTP 状态码的统一映射。
+"""错误码到 HTTP 状态码的统一映射（L3 HTTP 适配层）。
 
-接口层只做两件事：把业务层抛出的结构化错误转成响应、把未预期异常收成 `INTERNAL_ERROR`。
-错误码字符串与规格表逐字一致，不在这里另造名字。
+核心服务层抛出的协议无关 `ServiceError` 在 HTTP 边界统一转换为 `ApiError`，
+错误码字符串与 OpenAPI 契约逐字一致。
 """
 
 from __future__ import annotations
+
+from src.infra.errors import (
+    REASON_FALLBACK_BM25,
+    REASON_FILTER_RELAXED,
+    REASON_NO_MATCH,
+    ServiceError,
+)
 
 CODE_TO_STATUS = {
     "INVALID_REQUEST": 400,
@@ -24,31 +31,24 @@ CODE_TO_STATUS = {
     "ABSTAIN_OUT_OF_JURISDICTION": 200,
 }
 
-# 检索降级标记：放在响应的 reason 字段，不进错误通道
-REASON_NO_MATCH = "NO_MATCH"
-REASON_FALLBACK_BM25 = "FALLBACK_BM25"
-REASON_FILTER_RELAXED = "FILTER_RELAXED"
 
-
-class ApiError(Exception):
-    """带错误码的异常；`detail` 只放字段级信息（哪个字段错、给了什么），不放堆栈。"""
-
-    def __init__(self, code: str, message: str, detail: dict | None = None) -> None:
-        super().__init__(message)
-        self.code = code
-        self.message = message
-        self.detail = detail or {}
+class ApiError(ServiceError):
+    """HTTP 接口层异常：继承 `ServiceError`，附加 HTTP `status` 映射。"""
 
     @property
     def status(self) -> int:
         return CODE_TO_STATUS.get(self.code, 500)
 
-    def body(self) -> dict:
-        payload = {"code": self.code, "message": self.message}
-        if self.detail:
-            payload["detail"] = self.detail
-        return payload
-
 
 def error_body(code: str, message: str, detail: dict | None = None) -> dict:
     return ApiError(code, message, detail).body()
+
+
+__all__ = [
+    "CODE_TO_STATUS",
+    "REASON_FALLBACK_BM25",
+    "REASON_FILTER_RELAXED",
+    "REASON_NO_MATCH",
+    "ApiError",
+    "error_body",
+]

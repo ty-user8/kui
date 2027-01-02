@@ -27,7 +27,7 @@ from types import SimpleNamespace
 
 from src.agent import schema, tools
 from src.agent.quota import AgentSettings, Quota, QuotaExceeded
-from src.generate import citation
+from src.generate import citation, guardrail
 from src.generate.ask import resolve_model
 from src.retrieve import registry
 from src.retrieve.executor import LLM_EXECUTOR, BulkheadBusyError
@@ -354,6 +354,23 @@ def run(
     except QuotaExceeded as exc:
         raise AgentError(exc.code, exc.message, exc.detail) from exc
 
+    pre_jur = guardrail.check_pre_generation(text)
+    if pre_jur.abstain:
+        if on_token is not None:
+            on_token(pre_jur.answer)
+        return _result(
+            pre_jur.answer,
+            [],
+            True,
+            [],
+            [pre_jur.flag] if pre_jur.flag else [],
+            resolve_model(conf),
+            [],
+            0.0,
+            quota,
+            {},
+        )
+
     model = resolve_model(conf)
     messages: list[dict] = [{"role": "system", "content": AGENT_SYSTEM_PROMPT}]
     for item in (history or [])[-settings.max_context_turns :]:
@@ -499,15 +516,16 @@ def run(
                     }
                 )
 
-    check = citation.validate(answer, allowed_ids)
-    if not check["valid"]:
-        flags.append(FLAG_CITATION_INVALID)
+    report = guardrail.verify_answer(answer, allowed_ids, evidence_chunks)
+    for gflag in report.flags:
+        if gflag not in flags:
+            flags.append(gflag)
     elapsed = round((time.perf_counter() - started) * 1000, 1)
     return _result(
         answer,
-        check["citations"],
-        check["valid"],
-        check["invalid"],
+        report.citations,
+        report.citation_valid,
+        report.invalid_citations,
         flags,
         model,
         tool_trace,

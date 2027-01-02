@@ -21,7 +21,7 @@ import os
 import pathlib
 import time
 
-from src.generate import citation
+from src.generate import citation, guardrail
 from src.retrieve.executor import LLM_EXECUTOR, BulkheadBusyError
 
 PROMPT_VERSION = "ask.system.v1"
@@ -54,6 +54,7 @@ class AskResult:
     model: str
     prompt_version: str
     elapsed_ms: float
+    guardrail_flags: list[str] = dataclasses.field(default_factory=list)
 
 
 def reset_quota() -> None:
@@ -174,17 +175,28 @@ def ask(
         raise AskError("INTERNAL_ERROR", "模型调用失败：%s" % type(exc).__name__) from exc
 
     elapsed = round((time.perf_counter() - started) * 1000, 1)
-    check = citation.validate(answer, {hit["chunk_id"] for hit in hits})
-    reason = None if check["valid"] else REASON_CITATION_INVALID
+    allowed_ids = {hit["chunk_id"] for hit in hits}
+    evidence_map = {
+        hit["chunk_id"]: {
+            "chunk_id": hit["chunk_id"],
+            "title": hit.get("title") or "",
+            "article_no": hit.get("article_no") or "",
+            "text": texts.get(hit["chunk_id"], ""),
+        }
+        for hit in hits
+    }
+    report = guardrail.verify_answer(answer, allowed_ids, evidence_map)
+    reason = None if report.citation_valid else REASON_CITATION_INVALID
     return AskResult(
         answer=answer,
-        citations=check["citations"],
-        citation_valid=check["valid"],
-        invalid_citations=check["invalid"],
+        citations=report.citations,
+        citation_valid=report.citation_valid,
+        invalid_citations=report.invalid_citations,
         reason=reason,
         model=model,
         prompt_version=PROMPT_VERSION,
         elapsed_ms=elapsed,
+        guardrail_flags=list(report.flags),
     )
 
 

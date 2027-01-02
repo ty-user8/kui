@@ -20,6 +20,8 @@ CODE_TO_STATUS = {
     # 降级类不是错误码，HTTP 仍为 200，只在 reason 里标
     "ASK_TIMEOUT": 200,
     "CITATION_INVALID": 200,
+    "ABSTAIN_LOW_CONFIDENCE": 200,
+    "ABSTAIN_OUT_OF_JURISDICTION": 200,
 }
 
 # 检索降级标记：放在响应的 reason 字段，不进错误通道

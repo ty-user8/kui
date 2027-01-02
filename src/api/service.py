@@ -25,6 +25,7 @@ from src.cli.ingest import IngestAborted, run_ingest
 from src.config import ConfigError
 from src.eval import runner
 from src.generate import ask as generate_ask
+from src.generate import guardrail
 from src.retrieve import filtering, registry
 from src.store.db import connect
 from src.trace import TraceWriter, build_record, read_records
@@ -257,6 +258,23 @@ def search(
     }
 
 
+def _dense_and_exact_signals(conf, query: str) -> tuple[float | None, bool]:
+    """轻量读取当前查询在向量路 top-1 余弦分与精确条号路由是否命中，供 `/ask` 前置拒答门控使用。"""
+    try:
+        snap = registry.get_snapshot(conf)
+    except Exception:
+        return None, False
+    exact_routed = bool(
+        getattr(conf.retrieval, "use_article_router", False) and snap.article_router.route(query)
+    )
+    if snap.faiss_bundle is None or snap.faiss_bundle.ntotal == 0:
+        return None, exact_routed
+    vec = snap.embedder.encode([query])[0]
+    dense_hits = snap.faiss_bundle.search(vec, 1)
+    top1 = float(dense_hits[0][1]) if dense_hits else None
+    return top1, exact_routed
+
+
 def load_chunk_texts(conf, chunk_ids: list[str]) -> dict[str, str]:
     """取命中片段正文，供拼 Prompt；一次查完，不逐条往返。"""
     if not chunk_ids:
@@ -315,7 +333,57 @@ def answer(
 ) -> dict:
     """`/ask`：检索 → 1-Hop 关联引用补充与版本标注 → 拼 Prompt → 模型作答 → 引用校验。"""
     k = validate_top_k(top_k, conf.retrieval.top_k)
-    retrieval = search(conf, query, k, write_trace=False, use_rerank=use_rerank)
+    clean_query = validate_query(query)
+
+    # 先检域外本国法，命中时无需检索与调模型即可确定性拒答
+    pre_jur = guardrail.check_pre_generation(clean_query)
+    if pre_jur.abstain:
+        snap = registry.get_snapshot(conf)
+        return {
+            "answer": pre_jur.answer,
+            "citations": [],
+            "citation_valid": True,
+            "retrieval": {
+                "run_id": _run_id_with_doc_count(conf, snap.key.doc_count),
+                "reason": None,
+                "flags": [pre_jur.flag] if pre_jur.flag else [],
+                "results": [],
+                "xref_chunk_ids": [],
+            },
+            "reason": pre_jur.flag,
+            "model": "",
+            "prompt_version": generate_ask.PROMPT_VERSION,
+            "elapsed_ms": 0.0,
+        }
+
+    retrieval = search(conf, clean_query, k, write_trace=False, use_rerank=use_rerank)
+    dense_top1, has_exact = _dense_and_exact_signals(conf, clean_query)
+    min_dense = float(getattr(conf.retrieval, "abstention_min_dense_score", guardrail.DEFAULT_MIN_DENSE_SCORE))
+    pre_conf = guardrail.check_pre_generation(
+        clean_query,
+        dense_top1_score=dense_top1,
+        has_exact_route=has_exact,
+        min_dense_score=min_dense,
+    )
+    if pre_conf.abstain:
+        abstain_flags = list(retrieval["flags"]) + ([pre_conf.flag] if pre_conf.flag else [])
+        return {
+            "answer": pre_conf.answer,
+            "citations": [],
+            "citation_valid": True,
+            "retrieval": {
+                "run_id": retrieval["run_id"],
+                "reason": retrieval["reason"],
+                "flags": abstain_flags,
+                "results": retrieval["results"],
+                "xref_chunk_ids": [],
+            },
+            "reason": pre_conf.flag,
+            "model": "",
+            "prompt_version": generate_ask.PROMPT_VERSION,
+            "elapsed_ms": 0.0,
+        }
+
     hits = list(retrieval["results"])
     seed_ids = [hit["chunk_id"] for hit in hits]
     extra_ids = registry.expand_xref_for_conf(conf, seed_ids, max_extra=2)
@@ -325,8 +393,10 @@ def answer(
 
     context_hits: list[dict] = []
     for hit in hits:
+        meta = chunk_index.get(hit["chunk_id"]) or {}
         vinfo = vcat.get(hit.get("doc_id"))
         enriched = dict(hit)
+        enriched["title"] = meta.get("title") or ""
         if vinfo.label != "现行有效":
             enriched["validity_label"] = vinfo.label
         context_hits.append(enriched)
@@ -337,6 +407,7 @@ def answer(
         xref_hit = {
             "chunk_id": cid,
             "doc_id": meta.get("doc_id"),
+            "title": meta.get("title") or "",
             "article_no": meta.get("article_no"),
             "heading_path": meta.get("heading_path"),
             "char_start": meta.get("char_start"),
@@ -356,9 +427,12 @@ def answer(
 
     texts = load_chunk_texts(conf, [hit["chunk_id"] for hit in context_hits])
     try:
-        result = generate_ask.ask(conf, query.strip(), context_hits, texts, client=client, root=PROJECT_ROOT)
+        result = generate_ask.ask(conf, clean_query, context_hits, texts, client=client, root=PROJECT_ROOT)
     except generate_ask.AskError as exc:
         raise ApiError(exc.code, exc.message) from exc
+    for gflag in result.guardrail_flags:
+        if gflag not in merged_flags:
+            merged_flags.append(gflag)
     return {
         "answer": result.answer,
         "citations": result.citations,

@@ -26,8 +26,21 @@ RULE_ELLIPSIS = "ellipsis_append"
 RULE_DATE = "date_inherit"
 RULE_NONE = "none"
 
-# 指代词：出现即认为「这句话依赖上一轮的主语」
+# 指代词：出现即认为「这句话依赖上一轮的主语」（先剔除「其他/他人/其实」等非回指复合词后再匹配）
 PRONOUNS = ("它", "他", "她", "该法", "该条", "这部", "这条", "上述", "其中", "其")
+_NON_PRONOUN_COMPOUNDS = ("其他机关", "其他组织", "其他人", "其他", "他人", "其实", "尤其", "极其", "其余", "其次")
+
+# 明确法规提及识别：匹配书名号或句首/介词后的最短法规名（排除「办法/违法/合法/司法/执法/说法/做法」等普通词）
+_STATUTE_MENTION_RE = re.compile(
+    r"《([^》]{2,30})》|(?:^|[，。；：、？！\s]|那|关于|依据|依照|根据|按照)([一-龥]{1,16}?(?:法典|实施条例|条例|法))"
+)
+_NON_STATUTE_WORDS = {
+    "办法", "方法", "做法", "说法", "看法", "想法", "算法", "违法", "合法",
+    "司法", "执法", "立法", "普法", "无法", "依法", "守法", "犯法", "章法", "语法", "用法",
+    "该法", "本法", "此法", "这部法", "那部法", "新法", "旧法", "原法", "上位法", "下位法", "特别法", "一般法",
+}
+_COMPARATIVE_ELLIPSIS_RE = re.compile(r"^(?:那|那么|还有|再问|至于)?[《》一-龥0-9]+(?:呢|吗)[？?。!！]*$")
+
 # 省略句：长度不超过这个值且带疑问语气，视为把上一轮问题当主语
 ELLIPSIS_MAX_CHARS = 8
 ELLIPSIS_MARKERS = ("呢", "吗", "还有", "再", "那", "怎么", "多少", "哪些")
@@ -54,11 +67,33 @@ def _now(now: datetime | None) -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+def _extract_statute_names(text: str) -> set[str]:
+    """提取问句中显式出现的法规名/简称，用于识别跨轮切换新法规主语。"""
+    names: set[str] = set()
+    for match in _STATUTE_MENTION_RE.finditer(text or ""):
+        cand = (match.group(1) or match.group(2) or "").strip()
+        if not cand or cand in _NON_STATUTE_WORDS:
+            continue
+        if cand.startswith("中华人民共和国") and len(cand) > 7:
+            cand = cand[len("中华人民共和国") :]
+        names.add(cand)
+    return names
+
+
+def _has_anaphoric_pronoun(text: str) -> bool:
+    """剔除「其他/他人/其实」等非回指固定词后检测是否含跨轮指代词。"""
+    probe = text
+    for word in _NON_PRONOUN_COMPOUNDS:
+        probe = probe.replace(word, " ")
+    return any(token in probe for token in PRONOUNS)
+
+
 def rewrite_query(query: str, turns: list[dict] | None = None, today: datetime | None = None) -> Rewrite:
     """把「它／那期限呢／去年」这类依赖上下文的问法补成可检索的句子。
 
     `turns` 按时间正序（旧 → 新），每条至少含 `turn_no` 与 `query_raw`；优先用上一轮的
     `query_rewritten`（已经是补全后的句子）作为主语来源。
+    当本轮已显式引入上一轮未出现的新法规名且非纯对比省略（如「那商标法呢」）时，不硬拼旧主语。
     """
     text = (query or "").strip()
     if not text:
@@ -81,12 +116,23 @@ def rewrite_query(query: str, turns: list[dict] | None = None, today: datetime |
 
     source_turn = last.get("turn_no") if last else None
 
-    # 2) 指代词 → 把上一轮问句作为上下文前置
-    if base and any(token in text for token in PRONOUNS) and base not in text:
+    # 判断是否独立切换到了另一部新法规（若是纯对比省略如「那商标法呢」，仍允许走省略继承）
+    curr_laws = _extract_statute_names(text)
+    prev_laws = _extract_statute_names(base) if base else set()
+    switched_new_law = bool(curr_laws - prev_laws) and not bool(_COMPARATIVE_ELLIPSIS_RE.match(text))
+
+    # 2) 指代词 → 把上一轮问句作为上下文前置（排除新法规句内自指，如「商标法对其中...」）
+    if base and not switched_new_law and _has_anaphoric_pronoun(text) and base not in text:
         return Rewrite("%s；%s" % (base, text), RULE_PRONOUN, source_turn, "含指代词，前置上一轮问句")
 
-    # 3) 省略句 → 同上（短问句 + 疑问语气）
-    if base and len(text) <= ELLIPSIS_MAX_CHARS and any(mark in text for mark in ELLIPSIS_MARKERS) and base not in text:
+    # 3) 省略句 → 同上（短问句 + 疑问语气，排除自带独立新法规主语的问句）
+    if (
+        base
+        and not switched_new_law
+        and len(text) <= ELLIPSIS_MAX_CHARS
+        and any(mark in text for mark in ELLIPSIS_MARKERS)
+        and base not in text
+    ):
         return Rewrite("%s；%s" % (base, text), RULE_ELLIPSIS, source_turn, "短问句，前置上一轮问句")
 
     if date_changed:
